@@ -11,6 +11,9 @@ on:
       - apps/web/styles.css
       - apps/web/sw.js
       - apps/web/server.mjs
+      - apps/web/recovery-api.mjs
+      - apps/web/recovery/**
+      - apps/web/test/account-east-*.test.mjs
       - tools/review-browser/workspace-navigation.mjs
       - .github/workflows/workspace-navigation.yml
 
