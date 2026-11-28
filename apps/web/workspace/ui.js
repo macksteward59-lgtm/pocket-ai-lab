@@ -1,6 +1,7 @@
 import { openWorkspace } from "./store.js";
 import { readerReference, restoreReader } from "./reader-ref.js";
 import { recentConversation, boundedChatRequest, draftAuthoringPrompt, parseResourceDraft } from "./chat-context.js";
+import { readLabEvents, teamReply, assertCoreTeamHealth, labCompletionStatus } from "./team-stream.js";
 
 const $ = id => document.getElementById(id);
 const titles = { tool: "Tools", agent: "Agents", team: "Teams" };
@@ -150,7 +151,8 @@ export async function initializeWorkspace(hooks) {
     $("messages").replaceChildren();
     for (const message of loaded.messages) {
       const pending = requests.get(message.requestId)?.unsaved;
-      const text = message.role === "assistant" && pending ? pending.text : message.text;
+      const local = requests.get(message.requestId);
+      const text = message.role === "assistant" ? (pending?.text || (message.status === "pending" ? local?.progress : "") || message.text) : message.text;
       const body = hooks.appendMessage(message.role, text || (message.status === "pending" ? "Reply pending…" : ""), message.attribution);
       const row = body.closest("article");
       row.dataset.messageId = message.id;
@@ -174,6 +176,7 @@ export async function initializeWorkspace(hooks) {
     const pending = chat?.pendingRequestId;
     const local = pending && requests.get(pending);
     $("send").disabled = $("workspace-shell").dataset.ready !== "true" || !chat || navigationLocked || readerLoading || Boolean(pending) || Boolean(readerFailure) || conflicts.has(activeId);
+    $("chat-run-team").disabled = $("send").disabled || Boolean(selectedReader) || Boolean(chat?.draftKind);
     $("chat-stop").hidden = !local || Boolean(local.unsaved);
     $("chat-stop").textContent = "Stop waiting";
     $("workspace-pending").hidden = !pending || Boolean(local);
@@ -326,8 +329,9 @@ export async function initializeWorkspace(hooks) {
     if (activeId === pending.conversationId && !conflicts.has(activeId)) notice();
   }
 
-  async function send(raw) {
+  async function send(raw, { team = false } = {}) {
     const text = raw;
+    if (team && text.length > 4000) throw Error("A core-team objective must be 4,000 characters or fewer.");
     if (!text.trim() || !activeId || navigationLocked || readerLoading) return;
     const id = activeId, reader = selectedReader, draftKind = $("chat-create-kind").value;
     const failure = readerFailure;
@@ -338,6 +342,7 @@ export async function initializeWorkspace(hooks) {
     if (failure) throw Error(failure + " Choose a model explicitly.");
     if (draftKind !== chat.draftKind) throw Error("The requested action changed before the message was saved. Send it again from its conversation.");
     if (draftKind && chat.modelRef) throw Error("Definition drafting needs the configured chat model. Choose it explicitly using Use configured chat model; your reader selection has been preserved.");
+    if (team && (draftKind || reader)) throw Error("Choose Chat and the configured model before running the local core team.");
     const modelRef = readerReference(reader);
     const context = await store.loadConversation(id);
     const history = draftKind ? { conversation: [], contextMessageIds: [], omittedExchanges: 0 } : recentConversation(context);
@@ -350,10 +355,10 @@ export async function initializeWorkspace(hooks) {
         throw Error("The model, source, or requested action changed before sending. Review the conversation and send again.");
       }
       return store.beginTurn(id, current.revision, { requestId, text, modelRef, contextMessageIds: outgoing.contextMessageIds,
-        kind: draftKind ? "resource-draft" : reader ? "reader" : "chat" });
+        kind: team ? "team" : draftKind ? "resource-draft" : reader ? "reader" : "chat" });
     });
     known.set(id, begun.conversation);
-    const ticket = { conversationId: id, controller, cancelled: false, unsaved: null };
+    const ticket = { conversationId: id, controller, cancelled: false, unsaved: null, progress: team ? "Starting app-host core team..." : null };
     requests.set(requestId, ticket);
     if (activeId === id && $("prompt").value === text) { $("prompt").value = ""; dirty = false; }
     if (chat.title === "New conversation") {
@@ -376,7 +381,30 @@ export async function initializeWorkspace(hooks) {
     if (ticket.cancelled) return;
     let result;
     try {
-      if (reader) {
+      if (team) {
+        const healthResponse = await fetch("/api/agent-health", { signal: controller.signal });
+        const health = await healthResponse.json().catch(() => ({}));
+        if (!healthResponse.ok) throw Error(health.error || "The local core-team provider is unavailable.");
+        assertCoreTeamHealth(health);
+        if (ticket.cancelled) return;
+        const response = await fetch("/api/agent-tasks", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ objective: text }), signal: controller.signal });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw Error(data.error || "The local core team could not start.");
+        }
+        const lab = await readLabEvents(response.body, { signal: controller.signal, onEvent: event => {
+          if (ticket.cancelled) return;
+          if (event.type === "stage") ticket.progress = "Core team stage: " + event.stage;
+          if (event.type === "message") ticket.progress = "Core team: " + event.message.role + " · " + event.message.stage;
+          if (activeId === id && ticket.progress) {
+            const row = $("messages").querySelector(`[data-message-id="${begun.assistantMessage.id}"] .message-body`);
+            if (row) row.textContent = ticket.progress;
+          }
+        } });
+        result = { status: labCompletionStatus(lab), text: teamReply(lab, requestId),
+          attribution: "POCKET AI LAB · APP-HOST CORE TEAM" };
+      } else if (reader) {
         const answer = await reader.answer(text, begun.turn.source);
         result = { status: "complete", text: answer.answer,
           attribution: reader.label + (reader.location === "host" ? " · LOCAL TRAINING HOST" : " · LOCAL DOCUMENT READER"),
@@ -577,7 +605,7 @@ export async function initializeWorkspace(hooks) {
   $("workspace-shell").dataset.ready = "true";
   updateControls();
   return {
-    send, newConversation, selectReader, reportError: fail,
+    send, runTeam: text => send(text, { team: true }), newConversation, selectReader, reportError: fail,
     captureReviewOrigin() { reviewOrigin = activeId; },
     async returnToReviewOrigin() { if (reviewOrigin && reviewOrigin !== activeId) await activate(reviewOrigin); }
   };

@@ -801,4 +801,43 @@ for (const engine of [chromium, webkit]) {
     assert.ok(saved.resources.every(resource => resource.state === "draft" && resource.version === 1));
     assert.equal(saved.resources.filter(resource => resource.createdBy === "assistant").length, 3);
   });
+  test(engine.name() + " keeps a streamed core-team result in its originating chat after navigation", { timeout: 120000 }, async t => {
+    const f = await fixture(t, engine), page = f.page;
+    const initial = await snapshot(page);
+    const originChat = initial.conversations.find(chat => chat.id === initial.selection.conversationId);
+    assert.ok(originChat);
+    await page.locator("#prompt").fill("Review this bounded synthetic task with the Core team.");
+    await page.locator("#chat-run-team").click();
+    await waitForAsync(page, async id => {
+      const { openWorkspace } = await import("/workspace/store.js");
+      const store = await openWorkspace();
+      try { return (await store.loadConversation(id)).turns.some(turn => turn.kind === "team"); }
+      finally { store.close(); }
+    }, originChat.id, "the core-team request is recorded in the originating chat");
+    const other = await newChat(page, null, true);
+    await page.locator("#prompt").fill("Independent chat draft remains here.");
+    await waitSaved(page, other.id, { draft: "Independent chat draft remains here." });
+    await waitForAsync(page, async id => {
+      const { openWorkspace } = await import("/workspace/store.js");
+      const store = await openWorkspace();
+      try {
+        const saved = await store.loadConversation(id);
+        return saved.turns.some(turn => turn.kind === "team" && turn.status !== "pending");
+      } finally { store.close(); }
+    }, originChat.id, "the originating chat receives a terminal team result");
+    const final = await conversation(page, originChat.id);
+    const turns = final.turns.filter(turn => turn.kind === "team");
+    assert.equal(turns.length, 1, "navigation did not duplicate the team request");
+    assert.ok(["complete", "failed"].includes(turns[0].status));
+    const text = final.messages.find(message => message.role === "assistant" && message.requestId === turns[0].requestId)?.text || "";
+    assert.ok(text.includes("Execution permission: not granted") || text.includes("server execution state is not confirmed"));
+    assert.equal((await conversation(page, other.id)).messages.length, 0, "the other chat did not receive the team reply");
+    const beforeReload = f.providerRequests.length;
+    await page.reload();
+    await page.locator('#workspace-shell[data-ready="true"]').waitFor();
+    assert.equal(f.providerRequests.length, beforeReload, "reopening another chat did not replay an agent-team request");
+    await selectChat(page, originChat);
+    assert.ok((await page.locator("#messages").innerText()).includes("Core team") ||
+      (await page.locator("#messages").innerText()).includes("reply"), "the origin chat remains readable");
+  });
 }

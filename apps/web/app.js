@@ -372,3 +372,4 @@ workspaceReady.catch(error => {
   $("workspace-ready-status").parentElement?.classList.add("error");
 });
 $("recovery-back-to-chat").addEventListener("click",()=>workspaceController?.returnToReviewOrigin().catch(workspaceError));
+$("chat-run-team").addEventListener("click",()=>workspaceController?.runTeam($("prompt").value).catch(workspaceError));
