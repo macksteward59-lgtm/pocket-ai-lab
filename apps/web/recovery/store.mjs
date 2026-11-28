@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { installAccountEastLifecycleTable, accountEastLifecycleStore } from "./recovery/account-east-lifecycle.mjs";
+
 const require = createRequire(import.meta.url);
 const derive = promisify(scrypt);
 const SESSION_MS = 8 * 60 * 60 * 1000;
@@ -134,6 +136,7 @@ function openDatabase(directory) {
           singleton INTEGER PRIMARY KEY CHECK(singleton = 1), private_key TEXT NOT NULL
         ) STRICT;
       `);
+      installAccountEastLifecycleTable(db);
       const row = db.prepare("SELECT private_key FROM signer WHERE singleton=1").get();
       if (row) return createPrivateKey(row.private_key);
       if (db.prepare("SELECT 1 FROM accounts LIMIT 1").get()) fail(503, "Recovery signing key is missing.");
@@ -192,6 +195,11 @@ export function openRecoveryStore(directory) {
     },
     publicKey() {
       return current().verifyKey.export({ format: "jwk" });
+    },
+    // Host-only durable lifecycle adapter. HTTP exposes only authenticated,
+    // non-authorizing read and cancellation-intent operations.
+    lifecycleStore(owner) {
+      return accountEastLifecycleStore(current().db, owner, writeTransaction);
     },
     async register(name, password) {
       const owner = accountName(name);
