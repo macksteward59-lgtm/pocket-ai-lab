@@ -33,7 +33,7 @@ export function recentConversation({ messages, turns }) {
   const byId = new Map(messages.map(message => [message.id, message]));
   const pairs = [];
   for (const turn of turns) {
-    if (turn.status !== "complete" || !["chat", "reader"].includes(turn.kind)) continue;
+    if (turn.status !== "complete" || !["chat", "reader", "team"].includes(turn.kind)) continue;
     const user = byId.get(turn.userMessageId), assistant = byId.get(turn.assistantMessageId);
     if (!user || !assistant || user.role !== "user" || assistant.role !== "assistant" ||
         !user.text.trim() || !assistant.text.trim()) continue;

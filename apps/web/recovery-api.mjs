@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { replayAccountEastEvents } from "./recovery/account-east-lifecycle.mjs";
 
 const sessionCookie = "pocketReviewSession";
 const cookieOptions = "Path=/api/recovery; HttpOnly; SameSite=Strict";
@@ -14,6 +15,15 @@ function sessionFromCookie(header = "") {
 function resolvedLocation(directory) {
   if (existsSync(directory)) return realpathSync(directory);
   return path.join(resolvedLocation(path.dirname(directory)), path.basename(directory));
+}
+
+// The existing East lifecycle validates the stored snapshots. This service
+// never dispatches inference or treats a lifecycle record as permission.
+async function accountCoordinator(db, owner) {
+  const { TaskLifecycleCoordinator } = await import("../../packages/intelligence/autonomy/TaskLifecycleCoordinator.ts");
+  const coordinator = new TaskLifecycleCoordinator({ store: db.lifecycleStore(owner) });
+  await coordinator.init();
+  return coordinator;
 }
 
 export function recoveryApi(staticRoot) {
@@ -68,6 +78,41 @@ export function recoveryApi(staticRoot) {
       case "get": return { data: { task: await db.get(owner, input.id) } };
       case "run": return { data: { task: await db.run(owner, input.id) } };
       case "correct": return { data: { task: await db.correct(owner, input.id, { id: input.correctionId, note: input.note }) } };
+      case "lifecycleList": {
+        const coordinator = await accountCoordinator(db, owner);
+        return { data: { tasks: coordinator.listTasks().map(task => ({
+          id: task.id, objective: task.objective, status: task.status,
+          updatedAt: task.updatedAt, eventCursor: task.events.at(-1)?.sequence ?? 0,
+          authorized: false
+        })) } };
+      }
+      case "lifecycleGet": {
+        const coordinator = await accountCoordinator(db, owner);
+        try { return { data: { task: coordinator.getTask(input.id), authorized: false } }; }
+        catch (error) {
+          if (error?.code === "unknown_task") error.status = 404;
+          throw error;
+        }
+      }
+      case "lifecycleEvents": {
+        const coordinator = await accountCoordinator(db, owner);
+        return { data: replayAccountEastEvents({ load: () => coordinator.listTasks() }, input.id, input.after ?? 0) };
+      }
+      case "lifecycleCancel": {
+        const coordinator = await accountCoordinator(db, owner);
+        try {
+          const task = await coordinator.cancelTask(input.id);
+          return { data: {
+            taskId: task.id, status: task.status,
+            cancellationRequested: task.events.some(event => event.type === "task.cancel_requested"),
+            providerCancellationConfirmed: false, authorized: false
+          } };
+        } catch (error) {
+          if (error?.code === "unknown_task") error.status = 404;
+          if (error?.code === "store_conflict") error.status = 409;
+          throw error;
+        }
+      }
       default: throw Object.assign(new Error("Unknown review action."), { status: 400 });
     }
   }
