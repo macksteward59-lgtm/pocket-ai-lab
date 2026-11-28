@@ -2,7 +2,7 @@ name: Conversational workspace
 
 on:
   pull_request:
-    branches: [main, codex/edit-combine-document-readers]
+    branches: [main, codex/edit-combine-document-readers, codex/conversational-workspace-20261127]
     paths:
       - apps/web/workspace/**
       - apps/web/test/workspace-*.test.mjs
