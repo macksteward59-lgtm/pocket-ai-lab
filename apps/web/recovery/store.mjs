@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { installAccountEastLifecycleTable, accountEastLifecycleStore } from "./recovery/account-east-lifecycle.mjs";
+import { installAccountEastLifecycleTable, accountEastLifecycleStore } from "./account-east-lifecycle.mjs";
 
 const require = createRequire(import.meta.url);
 const derive = promisify(scrypt);
