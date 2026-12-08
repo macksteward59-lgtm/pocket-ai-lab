@@ -7,3 +7,6 @@
 [submodule "vendor/security-engines/exploitgym"]
 	path = vendor/security-engines/exploitgym
 	url = https://github.com/sunblaze-ucb/exploitgym.git
+[submodule "vendor/security-engines/pentestgpt"]
+	path = vendor/security-engines/pentestgpt
+	url = https://github.com/GreyDGL/PentestGPT.git

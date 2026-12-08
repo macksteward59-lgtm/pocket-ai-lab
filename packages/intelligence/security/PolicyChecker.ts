@@ -111,7 +111,7 @@ function parsePackage(value: unknown): TelemetryReviewPackage {
     throw new PolicyCheckError("Review package requires human approval");
   }
   const sourceFormat = value.source_format;
-  if (sourceFormat !== "burp" && sourceFormat !== "nessus" && sourceFormat !== "zap") {
+  if (!isSourceFormat(sourceFormat)) {
     throw new PolicyCheckError("Review package source format is unsupported");
   }
   const state = value.state;
@@ -139,6 +139,9 @@ function parseFinding(value: unknown) {
   if (value.authorized !== false && value.authorized !== undefined) {
     throw new PolicyCheckError("Finding must keep authorized false");
   }
+  if (value.executes !== false && value.executes !== undefined) {
+    throw new PolicyCheckError("Finding must keep executes false");
+  }
   return {
     finding_id: requiredString(value.finding_id, "finding_id"),
     title: requiredString(value.title, "title"),
@@ -149,8 +152,15 @@ function parseFinding(value: unknown) {
     affected_parameters: stringList(value.affected_parameters),
     reproduction_checklists: stringList(value.reproduction_checklists),
     asset: parseAsset(value.asset),
-    authorized: false as const
+    authorized: false as const,
+    executes: false as const
   };
+}
+
+function isSourceFormat(value: unknown): value is SourceFormat {
+  return value === "burp" || value === "nessus" || value === "zap"
+    || value === "artex" || value === "pentestgpt" || value === "exploitgym"
+    || value === "stride";
 }
 
 function parseAsset(value: unknown): AssetContext {

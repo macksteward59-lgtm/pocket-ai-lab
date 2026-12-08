@@ -5,8 +5,6 @@ Requests carry operator exports. Responses are text findings and checklists.
 
 import json
 from collections import deque
-from typing import Literal
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +17,8 @@ from ai_integrator.application.report import render_review_markdown
 from ai_integrator.application.services import PolicyReviewOrchestrator, ReviewEnvelope
 from ai_integrator.application.source_parser import StaticContextExtractor
 from ai_integrator.application.static_analyzer import analyze_source
+from ai_integrator.application.stride_model import ArchitectureDescriptor, StrideThreatModelProducer
+from ai_integrator.domain.models import SourceFormat
 
 router = APIRouter()
 _RECENT: deque[dict] = deque(maxlen=20)
@@ -28,7 +28,7 @@ _EXTRACTOR = StaticContextExtractor()
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    source_format: Literal["burp", "nessus", "zap"]
+    source_format: SourceFormat
     content: str = Field(max_length=2_000_000)
 
 
@@ -117,9 +117,26 @@ def analyze(body: AnalyzeSourceRequest) -> dict:
     }
 
 
+@router.post("/api/v1/governance/threat-model")
+def threat_model(body: ArchitectureDescriptor, orchestrator: PolicyReviewOrchestrator = Depends(get_orchestrator)) -> dict:
+    """Build a STRIDE model from a descriptor and submit it to the review tail.
+
+    The model is local text. This route does not launch STRIDE-GPT and does not contact targets.
+    """
+    model, envelope = StrideThreatModelProducer().review(body, orchestrator)
+    payload = _public_envelope(envelope)
+    payload["threat_model"] = [item.model_dump(by_alias=True) for item in model.threat_model]
+    payload["attack_tree"] = model.attack_tree.model_dump()
+    payload["improvement_suggestions"] = list(model.improvement_suggestions)
+    payload["authorized"] = False
+    payload["executes"] = False
+    return payload
+
+
 def _public_envelope(envelope: ReviewEnvelope) -> dict:
     payload = envelope.model_dump(mode="json")
     payload["authorized"] = False
+    payload["executes"] = False
     payload["review_package"]["authorized"] = False
     payload["review_package"]["requires_human_approval"] = True
     for violation in payload["boundary_violations"]:

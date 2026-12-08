@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from ai_integrator.adapters.message_dispatcher import InProcessMessageDispatcher
 from ai_integrator.application.policy import SecurityBoundaryViolationEvent, TargetAllowlistPolicy
-from ai_integrator.domain.models import NormalizedFinding, TelemetryReviewPackage
+from ai_integrator.domain.models import SOURCE_FORMATS, NormalizedFinding, TelemetryReviewPackage
 from ai_integrator.domain.transitions import ReviewState, advance
 from ai_integrator.ports.telemetry_port import TelemetryParserPort, parser_for
 
@@ -37,7 +37,7 @@ class PolicyReviewOrchestrator:
         self.dispatcher = dispatcher or InProcessMessageDispatcher()
 
     def review_raw_telemetry(self, source_format: str, raw: str) -> ReviewEnvelope:
-        if source_format not in {"burp", "nessus", "zap"}:
+        if source_format not in SOURCE_FORMATS:
             raise ValueError("unsupported source format")
         logs = [ReviewState.TELEMETRY_INGESTED.value]
         state = ReviewState.TELEMETRY_INGESTED

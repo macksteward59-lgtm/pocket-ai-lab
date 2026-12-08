@@ -10,6 +10,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+SourceFormat = Literal["burp", "nessus", "zap", "artex", "pentestgpt", "exploitgym", "stride"]
+SOURCE_FORMATS = frozenset({"burp", "nessus", "zap", "artex", "pentestgpt", "exploitgym", "stride"})
+
 
 class AssetContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -34,6 +37,7 @@ class NormalizedFinding(BaseModel):
     reproduction_checklists: list[str] = Field(default_factory=list)
     asset: AssetContext
     authorized: Literal[False] = False
+    executes: Literal[False] = False
 
 
 class TelemetryReviewPackage(BaseModel):
@@ -41,7 +45,7 @@ class TelemetryReviewPackage(BaseModel):
 
     package_id: UUID = Field(default_factory=uuid4)
     timestamp: datetime
-    source_format: Literal["burp", "nessus", "zap"]
+    source_format: SourceFormat
     findings: list[NormalizedFinding]
     audit_trail_logs: list[str] = Field(default_factory=list)
     state: Literal["TELEMETRY_INGESTED", "SCOPE_EVALUATED", "REVIEW_READY", "REJECTED"]

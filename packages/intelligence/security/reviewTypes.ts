@@ -3,7 +3,7 @@
  * `authorized` is the constant false. Callers cannot widen it.
  */
 
-export type SourceFormat = "burp" | "nessus" | "zap";
+export type SourceFormat = "burp" | "nessus" | "zap" | "artex" | "pentestgpt" | "exploitgym" | "stride";
 
 export interface AssetContext {
   target_uri: string;
@@ -24,6 +24,7 @@ export interface NormalizedFinding {
   reproduction_checklists: string[];
   asset: AssetContext;
   authorized: false;
+  executes: false;
 }
 
 export interface TelemetryReviewPackage {

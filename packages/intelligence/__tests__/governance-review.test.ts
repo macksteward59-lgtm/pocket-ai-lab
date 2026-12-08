@@ -46,7 +46,8 @@ function finding(id: string, inScope: boolean, severity = "High") {
       base_domain: "app.example.com",
       is_in_scope: inScope
     },
-    authorized: false as const
+    authorized: false as const,
+    executes: false as const
   };
 }
 
