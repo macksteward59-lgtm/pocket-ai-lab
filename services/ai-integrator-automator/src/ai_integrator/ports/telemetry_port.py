@@ -234,8 +234,19 @@ class ZapParserAdapter:
 
 
 def parser_for(source_format: str) -> TelemetryParserPort | None:
+    from ai_integrator.ports.engine_outputs import (
+        ArtexOutputAdapter,
+        ExploitGymOutputAdapter,
+        PentestGptOutputAdapter,
+        StrideOutputAdapter,
+    )
+
     return {
         "burp": BurpXmlAdapter(),
         "nessus": NessusParserAdapter(),
         "zap": ZapParserAdapter(),
+        "artex": ArtexOutputAdapter(),
+        "pentestgpt": PentestGptOutputAdapter(),
+        "exploitgym": ExploitGymOutputAdapter(),
+        "stride": StrideOutputAdapter(),
     }.get(source_format)

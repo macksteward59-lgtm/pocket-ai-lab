@@ -9,6 +9,10 @@ import { SourceFormat } from "../security/reviewTypes";
 
 export function classifyExport(filename: string): SourceFormat | null {
   const lower = filename.toLowerCase();
+  if (lower.includes("artex")) return "artex";
+  if (lower.includes("pentestgpt")) return "pentestgpt";
+  if (lower.includes("exploitgym") || lower.includes("scorer_result")) return "exploitgym";
+  if (lower.includes("stride")) return "stride";
   if (lower.includes("nessus") || lower.endsWith(".csv")) {
     if (lower.includes("burp")) return "burp";
     return lower.includes("zap") ? "zap" : "nessus";
