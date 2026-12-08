@@ -21,10 +21,10 @@ export function isForbiddenRelative(relative) {
 }
 
 export async function collectFiles(root) {
-  const { stdout } = await execFileAsync("git", ["ls-files", "-z"], { cwd: root });
+  const { stdout } = await execFileAsync("git", ["ls-files", "-z", "--stage"], { cwd: root });
   const files = stdout.split("\0").filter(Boolean)
-    .map(file => file.split(path.sep).join("/"))
-    .filter(file => !isForbiddenRelative(file))
+    .map(stagePath)
+    .filter(file => file && !isForbiddenRelative(file))
     .sort();
   for (const required of ["scripts/local-gguf/lib.mjs", "scripts/desktop/launcher-lib.mjs", "tsconfig.json", "package.json"]) {
     if (!files.includes(required)) throw new Error("Archive is missing " + required);
@@ -111,6 +111,14 @@ export async function buildArchive({ root = repoRoot, destDir, archiveName = "po
   } finally {
     await rm(stagingParent, { recursive: true, force: true });
   }
+}
+
+function stagePath(record) {
+  const tab = record.indexOf("\t");
+  if (tab < 0) throw new Error("Unexpected git ls-files --stage record");
+  const mode = record.slice(0, tab).split(" ")[0];
+  if (mode === "160000") return "";
+  return record.slice(tab + 1).split(path.sep).join("/");
 }
 
 async function gitCommit(root) {

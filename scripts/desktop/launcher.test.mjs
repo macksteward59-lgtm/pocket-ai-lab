@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { createServer } from "../../apps/web/server.mjs";
 import {
   EXPERIMENTAL_GGUF,
@@ -20,7 +21,7 @@ import {
   statusText,
   stopOwnedFromState
 } from "./launcher-lib.mjs";
-import { buildArchive, isForbiddenRelative } from "./package-archive.mjs";
+import { assertNoSecrets, buildArchive, collectFiles, isForbiddenRelative } from "./package-archive.mjs";
 
 test("launcher helpers stay loopback and do not treat a missing model as ready", async () => {
   assert.equal(nodeIsNewEnough("22.1.0"), true);
@@ -350,9 +351,51 @@ test("the archive excludes weights and secrets and has a checksum", async () => 
   assert.equal(names.includes("launcher-lib.mjs"), false);
   assert.ok(names.some(name => name.startsWith("apps/web/test/") && name.endsWith(".test.mjs")));
   assert.ok(names.some(name => name.startsWith("packages/intelligence/__tests__/")));
+  assert.equal(names.some(name => name.startsWith("vendor/security-engines/")), false);
   assert.match(built.manifest.sourceCommit, /^[0-9a-f]{40}$/);
   await rm(dest, { recursive: true, force: true });
 });
+
+test("gitlinks stay out of the archive file list and the secret scan still reads regular files", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "pocket-gitlink-"));
+  const marker = "-----BEGIN " + "PRIVATE KEY-----";
+  try {
+    await git(root, ["init"]);
+    await mkdir(path.join(root, "scripts/local-gguf"), { recursive: true });
+    await mkdir(path.join(root, "scripts/desktop"), { recursive: true });
+    await writeFile(path.join(root, "scripts/local-gguf/lib.mjs"), "export {}\n");
+    await writeFile(path.join(root, "scripts/desktop/launcher-lib.mjs"), "export {}\n");
+    await writeFile(path.join(root, "tsconfig.json"), "{}\n");
+    await writeFile(path.join(root, "package.json"), "{}\n");
+    await writeFile(path.join(root, "sample.test.mjs"), "test\n");
+    await writeFile(path.join(root, "notes.txt"), "ordinary tracked text\n");
+    await writeFile(path.join(root, "notes-key.txt"), marker + "\n");
+    await git(root, ["add", "--", "."]);
+    await git(root, ["update-index", "--add", "--cacheinfo", "160000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,vendor/engine"]);
+    await mkdir(path.join(root, "vendor/engine"), { recursive: true });
+    await writeFile(path.join(root, "vendor/engine/payload.txt"), "submodule payload must stay out\n");
+
+    const files = await collectFiles(root);
+    assert.equal(files.includes("vendor/engine"), false);
+    assert.equal(files.includes("vendor/engine/payload.txt"), false);
+    assert.ok(files.includes("notes.txt"));
+    assert.ok(files.includes("notes-key.txt"));
+    await assert.rejects(assertNoSecrets(root, files), /private key in notes-key.txt/);
+    await assertNoSecrets(root, files.filter(file => file !== "notes-key.txt"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const execFileAsync = promisify(execFile);
+
+function git(cwd, args) {
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return execFileAsync("git", args, { cwd, env });
+}
 
 function alive(pid) {
   try {
