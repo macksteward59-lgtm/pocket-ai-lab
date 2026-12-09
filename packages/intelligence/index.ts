@@ -19,6 +19,10 @@ export {
   SupabaseMemoryStore, SupabaseMemoryStoreError, createSupabaseMemoryStoreFromEnv,
   type SupabaseMemoryStoreOptions
 } from "./memory/SupabaseMemoryStore";
+export {
+  SupabaseAuth, SupabaseAuthError, createSupabaseAuthFromEnv,
+  type SupabaseAuthOptions, type SupabaseUser, type SupabaseSession, type SignUpResult
+} from "./auth";
 export { Orchestrator } from "./orchestrator/Orchestrator";
 export { routeSecurityTask, type SecurityRoute, type SpecialistMatch } from "./security/routing";
 export { DelegationGate, type DelegationVoucher, type VoucherVerifier, type DelegationDecision } from "./security/delegation";
