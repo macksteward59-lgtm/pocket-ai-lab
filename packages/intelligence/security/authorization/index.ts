@@ -7,7 +7,7 @@
  * Nothing here executes a tool, and the system cannot approve its own decision.
  */
 export {
-  HumanApprovalBroker, ApprovalError,
+  HumanApprovalBroker, ApprovalError, approvalGrantPayload,
   type ApprovalAuthority, type EngagementConsent, type DecisionSeverity,
-  type ApprovalRequest, type ApprovalResult, type HumanApprovalBrokerOptions
+  type ApprovalRequest, type ApprovalGrant, type ApprovalResult, type HumanApprovalBrokerOptions
 } from "./humanApproval";

@@ -18,8 +18,9 @@ plan a consequential step
 broker.fileRequest(...)  --------->  listPending()
   (status: pending; nothing runs)      review rationale + severity
                                        |
-                                 approve(requestId, approver)   deny(...)
-                                       |  (bounded by signed EngagementConsent)
+                                 approve(requestId, grant)      deny(...)
+                                       |  (grant = human-signed {approver, requestId};
+                                       |   bounded by signed EngagementConsent)
                                        v
                               mints a single-use DelegationVoucher
                                        |
@@ -36,8 +37,17 @@ host executes the step (outside this package) and records evidence
 - **Fail closed.** No `ApprovalAuthority` (a human-held signing key) → consent
   cannot register and no voucher can be minted. Signatures are produced and
   checked by the injected authority; this module never fabricates one.
-- **The system cannot approve itself.** `approve()` requires a human approver
-  identity distinct from the requesting agent id.
+- **Approval requires a verified human grant.** `approve()` takes an
+  `ApprovalGrant` the human signed with the `ApprovalAuthority` over
+  `{approver, requestId}`; naming an approver string is not enough, because only
+  the human key can produce a grant that verifies. A grant does not transfer to
+  another request.
+- **The system cannot approve itself.** The grant's approver must be distinct
+  from the requesting agent id.
+- **No dead-on-arrival or post-decision vouchers.** After the async `sign()`,
+  `approve()` re-checks that the request is still pending and that the voucher
+  has not already expired; otherwise it throws and leaves the request pending
+  (retryable) rather than minting an unusable voucher or overriding a `deny()`.
 - **Bounded by consent.** An approval is refused unless an active, signed
   `EngagementConsent` covers the request's scope, tool, agent, and time window.
   Minted vouchers are single-use and never outlive the consent.
@@ -57,7 +67,9 @@ const plan = engine.plan({ taskId, taskDescription, system, surface, labScopeRef
 const team = await division.assemble(plan.taskId, taskDescription);
 const results = await engine.authorize(team, plan, async step => {
   const req = broker.fileRequest({ engagementId, agentId, taskId, tool: step.tool!, scopeRef: step.labScopeRef, rationale: step.objective, severity: "consequential" });
-  const { voucher } = await broker.approve(req.requestId, humanApprover); // a person acts here
+  // A person reviews req and signs a grant with the human-held key (out of band):
+  //   grant = { requestId: req.requestId, approver, signature: sign(approvalGrantPayload(req.requestId, approver)) }
+  const { voucher } = await broker.approve(req.requestId, grant);
   return { voucher };
 });
 ```

@@ -5,7 +5,7 @@ import { DelegationGate } from "../security/delegation";
 import { SecurityDivision, type ApprovalVerifier } from "../security/SecurityDivision";
 import { ToolRegistry } from "../security/tools";
 import { ExploitResearchEngine } from "../security/offensive/ExploitResearchEngine";
-import { HumanApprovalBroker, ApprovalError, type ApprovalAuthority, type EngagementConsent } from "../security/authorization/humanApproval";
+import { HumanApprovalBroker, ApprovalError, type ApprovalAuthority, type ApprovalGrant, type EngagementConsent } from "../security/authorization/humanApproval";
 
 // A real HMAC authority standing in for a human-held key. No fabricated signatures.
 const KEY = "test-engagement-key";
@@ -40,6 +40,11 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+// A human-signed approval grant for a specific request.
+function grant(requestId: string, approver: string): ApprovalGrant {
+  return { requestId, approver, signature: authority.sign(canonical({ approver, requestId })) as string };
+}
+
 const fileInput = {
   engagementId: "eng-1", agentId: "agent-7", taskId: "task-1",
   tool: "ghidra", scopeRef: "lab-1", rationale: "Static review of flagged routine", severity: "consequential" as const
@@ -55,7 +60,7 @@ describe("HumanApprovalBroker", () => {
     // approve path still needs authority; a broker without one cannot mint.
     const noAuth = new HumanApprovalBroker();
     expect(() => noAuth.fileRequest(fileInput)).not.toThrow();
-    await expect(noAuth.approve(req.requestId, "alice@human")).rejects.toThrow(/fail closed/);
+    await expect(noAuth.approve(req.requestId, grant(req.requestId, "alice@human"))).rejects.toThrow(/fail closed/);
   });
 
   it("rejects a consent whose signature does not verify", async () => {
@@ -75,16 +80,16 @@ describe("HumanApprovalBroker", () => {
     const broker = new HumanApprovalBroker({ authority });
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
-    await expect(broker.approve(req.requestId, "agent-7")).rejects.toThrow(/cannot approve its own/);
+    await expect(broker.approve(req.requestId, grant(req.requestId, "agent-7"))).rejects.toThrow(/cannot approve its own/);
   });
 
   it("refuses approval outside the consented scope or tool", async () => {
     const broker = new HumanApprovalBroker({ authority });
     await broker.registerConsent(signedConsent({ scopeRefs: ["lab-1"], tools: ["ghidra"] }));
     const badScope = broker.fileRequest({ ...fileInput, scopeRef: "lab-prod" });
-    await expect(broker.approve(badScope.requestId, "alice@human")).rejects.toThrow(/Scope is outside/);
+    await expect(broker.approve(badScope.requestId, grant(badScope.requestId, "alice@human"))).rejects.toThrow(/Scope is outside/);
     const badTool = broker.fileRequest({ ...fileInput, tool: "ida-pro" });
-    await expect(broker.approve(badTool.requestId, "alice@human")).rejects.toThrow(/Tool is outside/);
+    await expect(broker.approve(badTool.requestId, grant(badTool.requestId, "alice@human"))).rejects.toThrow(/Tool is outside/);
   });
 
   it("refuses approval when consent has expired", async () => {
@@ -93,7 +98,7 @@ describe("HumanApprovalBroker", () => {
     await broker.registerConsent(signedConsent({ expiresAt: new Date(t + 1000).toISOString() }));
     const req = broker.fileRequest(fileInput);
     t += 5000; // move past expiry
-    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/expired/);
+    await expect(broker.approve(req.requestId, grant(req.requestId, "alice@human"))).rejects.toThrow(/expired/);
   });
 
   it("mints a single-use voucher on approval that the DelegationGate accepts", async () => {
@@ -101,7 +106,7 @@ describe("HumanApprovalBroker", () => {
     await broker.registerConsent(signedConsent());
     const gate = new DelegationGate({ verifier: broker.voucherVerifier() });
     const req = broker.fileRequest(fileInput);
-    const { request, voucher } = await broker.approve(req.requestId, "alice@human");
+    const { request, voucher } = await broker.approve(req.requestId, grant(req.requestId, "alice@human"));
     expect(request.status).toBe("approved");
     expect(request.decidedBy).toBe("alice@human");
     expect(voucher).toBeDefined();
@@ -119,7 +124,8 @@ describe("HumanApprovalBroker", () => {
     const broker = new HumanApprovalBroker({ authority });
     await broker.registerConsent(signedConsent());
     const gate = new DelegationGate({ verifier: broker.voucherVerifier() });
-    const { voucher } = await broker.approve(broker.fileRequest(fileInput).requestId, "alice@human");
+    const rid = broker.fileRequest(fileInput).requestId;
+    const { voucher } = await broker.approve(rid, grant(rid, "alice@human"));
     const wrongTool = await gate.authorize({ agentId: "agent-7", taskId: "task-1", tool: "ida-pro", scopeRef: "lab-1" }, voucher);
     expect(wrongTool.allowed).toBe(false);
   });
@@ -132,7 +138,7 @@ describe("HumanApprovalBroker review hardening", () => {
     const future = t + 60_000;
     await broker.registerConsent(signedConsent({ issuedAt: new Date(future).toISOString(), expiresAt: new Date(future + 60_000).toISOString() }));
     const req = broker.fileRequest(fileInput);
-    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/not active yet/);
+    await expect(broker.approve(req.requestId, grant(req.requestId, "alice@human"))).rejects.toThrow(/not active yet/);
   });
 
   it("does not let a caller widen stored scope by mutating consent during verification", async () => {
@@ -147,7 +153,7 @@ describe("HumanApprovalBroker review hardening", () => {
     consent.tools.push("ida-pro"); // mutate the caller-owned object mid-verify
     await promise;
     const req = broker.fileRequest({ ...fileInput, tool: "ida-pro" });
-    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/Tool is outside/);
+    await expect(broker.approve(req.requestId, grant(req.requestId, "alice@human"))).rejects.toThrow(/Tool is outside/);
   });
 
   it("a deny that lands while approve is signing wins; no voucher is minted", async () => {
@@ -160,11 +166,38 @@ describe("HumanApprovalBroker review hardening", () => {
     const broker = new HumanApprovalBroker({ authority: slowSign });
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
-    const approving = broker.approve(req.requestId, "alice@human");
+    const approving = broker.approve(req.requestId, grant(req.requestId, "alice@human"));
     broker.deny(req.requestId, "bob@human", "out of scope after all");
     release();
     await expect(approving).rejects.toThrow(/no longer pending/);
     expect(broker.getRequest(req.requestId)?.status).toBe("denied");
+  });
+
+  it("rejects approval without a validly signed human grant; naming an approver is not enough", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    // Forged grant: correct approver string, bogus signature.
+    await expect(broker.approve(req.requestId, { requestId: req.requestId, approver: "mallory@human", signature: "forged" }))
+      .rejects.toThrow(/grant signature is not valid/);
+    // A grant whose signed requestId differs from the one being approved does not transfer.
+    await expect(broker.approve(req.requestId, { ...grant("some-other-request", "alice@human"), requestId: req.requestId }))
+      .rejects.toThrow(/grant signature is not valid/);
+    expect(broker.getRequest(req.requestId)?.status).toBe("pending");
+  });
+
+  it("leaves the request retryable if signing outlasts the voucher lifetime", async () => {
+    let t = Date.now();
+    // Signing itself advances the clock past the voucher's lifetime.
+    const slowSign: ApprovalAuthority = {
+      sign: async p => { t += 5000; return authority.sign(p) as string; },
+      verify: authority.verify
+    };
+    const broker = new HumanApprovalBroker({ authority: slowSign, now: () => t, defaultVoucherLifetimeMs: 1000 });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    await expect(broker.approve(req.requestId, grant(req.requestId, "alice@human"))).rejects.toThrow(/expired while signing/);
+    expect(broker.getRequest(req.requestId)?.status).toBe("pending"); // still retryable
   });
 });
 
@@ -200,7 +233,7 @@ describe("end-to-end: plan -> file -> human approves -> gate allows", () => {
           engagementId: "eng-1", agentId: member.agentId, taskId: plan.taskId,
           tool: step.tool, scopeRef: step.labScopeRef, rationale: step.objective, severity: "consequential"
         });
-        const { voucher } = await broker.approve(req.requestId, "alice@human");
+        const { voucher } = await broker.approve(req.requestId, grant(req.requestId, "alice@human"));
         return { voucher };
       });
       const ghidra = results.find(r => r.step.tool === "ghidra")!;

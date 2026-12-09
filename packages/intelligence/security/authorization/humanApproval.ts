@@ -66,6 +66,19 @@ export interface ApprovalRequest {
   reason?: string;
 }
 
+/**
+ * Proof that a human decided this specific request. The approver signs a
+ * canonical `{approver, requestId}` payload with the ApprovalAuthority (the
+ * human-held key) out of band; `approve()` verifies it before minting. A caller
+ * cannot approve by merely naming an approver -- only someone with the human key
+ * can produce a grant that verifies.
+ */
+export interface ApprovalGrant {
+  requestId: string;
+  approver: string;
+  signature: string;
+}
+
 export interface ApprovalResult {
   request: ApprovalRequest;
   /** Minted only on approval; this is what the caller hands to the DelegationGate. */
@@ -100,6 +113,11 @@ function consentPayload(consent: EngagementConsent): string {
 
 function voucherPayload(v: Omit<DelegationVoucher, "signature">): string {
   return canonicalize(v);
+}
+
+/** The payload a human signs to grant approval of a specific request. */
+export function approvalGrantPayload(requestId: string, approver: string): string {
+  return canonicalize({ approver, requestId });
 }
 
 export class HumanApprovalBroker {
@@ -170,17 +188,27 @@ export class HumanApprovalBroker {
   }
 
   /**
-   * A human approves a pending request. Mints a single-use voucher only if an
-   * active, matching consent covers it. The approver must be a human identity
-   * different from the requesting agent: the system cannot approve itself.
+   * A human approves a pending request. The caller must present an `ApprovalGrant`
+   * the human signed with the ApprovalAuthority: naming an approver is not enough,
+   * since only the human key can produce a grant that verifies. Mints a single-use
+   * voucher only if the grant verifies and an active, matching consent covers the
+   * request. The approver must differ from the requesting agent: the system
+   * cannot approve itself.
    */
-  async approve(requestId: string, approver: string): Promise<ApprovalResult> {
+  async approve(requestId: string, grant: ApprovalGrant): Promise<ApprovalResult> {
     if (!this.authority) throw new ApprovalError("No ApprovalAuthority configured (fail closed)");
-    if (!approver?.trim()) throw new ApprovalError("A human approver identity is required");
+    const approver = grant?.approver?.trim();
+    if (!approver) throw new ApprovalError("A human approver identity is required");
+    if (grant.requestId !== requestId) throw new ApprovalError("Approval grant is for a different request");
+    if (!grant.signature?.trim()) throw new ApprovalError("Approval grant must be signed");
     const request = this.requests.get(requestId);
     if (!request) throw new ApprovalError("Unknown request: " + requestId);
     if (request.status !== "pending") throw new ApprovalError("Request is not pending: " + request.status);
-    if (approver.trim() === request.agentId) throw new ApprovalError("The requesting agent cannot approve its own decision");
+    if (approver === request.agentId) throw new ApprovalError("The requesting agent cannot approve its own decision");
+
+    let grantValid = false;
+    try { grantValid = (await this.authority.verify(approvalGrantPayload(requestId, approver), grant.signature)) === true; } catch { grantValid = false; }
+    if (!grantValid) throw new ApprovalError("Approval grant signature is not valid");
 
     const consent = this.consents.get(request.engagementId);
     if (!consent) throw new ApprovalError("No consent registered for engagement " + request.engagementId);
@@ -209,6 +237,9 @@ export class HumanApprovalBroker {
     // Signing is async: re-check after it so a deny() (or another approve) that
     // landed meanwhile wins. Never mint a voucher for a no-longer-pending request.
     if (request.status !== "pending") throw new ApprovalError("Request is no longer pending: " + request.status);
+    // If signing took so long the voucher is already expired, leave the request
+    // pending (retryable) rather than approving it with a dead-on-arrival voucher.
+    if (this.now() >= Date.parse(voucher.expiresAt)) throw new ApprovalError("Voucher expired while signing; retry");
     request.status = "approved";
     request.decidedBy = approver;
     request.decidedAt = issuedAt;
