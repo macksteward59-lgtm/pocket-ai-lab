@@ -34,10 +34,12 @@ their stored `verified` flag unchanged, exactly like `FileMemoryStore`.
    SQL editor (or `psql`).
 2. Configure the host (never the browser):
    ```bash
+   # POCKET_SUPABASE_OWNER is optional (defaults to "default").
+   # POCKET_SUPABASE_TABLE is optional (defaults to "pocket_memory_entries").
    POCKET_SUPABASE_URL=https://<project>.supabase.co \
    POCKET_SUPABASE_KEY=<service-role-or-anon-key> \
-   POCKET_SUPABASE_OWNER=<user-or-tenant-id>   # optional, default "default"
-   POCKET_SUPABASE_TABLE=pocket_memory_entries  # optional
+   POCKET_SUPABASE_OWNER=<user-or-tenant-id> \
+   POCKET_SUPABASE_TABLE=pocket_memory_entries \
    npm run start:web
    ```
 3. With no Supabase env set, the app uses the local file store as before.

@@ -16,8 +16,10 @@ function fakeSupabase() {
     if (method === "GET") {
       const list = [...rows.values()]
         .filter(r => r.owner === owner)
-        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-      return new Response(JSON.stringify(list), { status: 200 });
+        .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)));
+      const limit = Number(url.searchParams.get("limit") ?? "1000");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      return new Response(JSON.stringify(list.slice(offset, offset + limit)), { status: 200 });
     }
     if (method === "POST") {
       for (const r of JSON.parse(init.body)) rows.set(r.id, r);
@@ -112,6 +114,31 @@ describe("SupabaseMemoryStore", () => {
     const fetchImpl = (async () => new Response("boom", { status: 500 })) as unknown as typeof fetch;
     const store = new SupabaseMemoryStore(opts(fetchImpl));
     await expect(store.load()).rejects.toMatchObject({ name: "SupabaseMemoryStoreError", status: 500 });
+  });
+
+  it("fails closed on an empty load body instead of pruning everything", async () => {
+    // A 200 with no body must NOT be read as an empty snapshot (which save() would
+    // then use to delete every persisted row for the owner).
+    const fetchImpl = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+    const store = new SupabaseMemoryStore(opts(fetchImpl));
+    await expect(store.load()).rejects.toMatchObject({ name: "SupabaseMemoryStoreError" });
+  });
+
+  it("paginates load beyond one PostgREST page (>1000 rows)", async () => {
+    const { fetchImpl, rows } = fakeSupabase();
+    const total = 1001;
+    for (let i = 0; i < total; i++) {
+      const n = String(i).padStart(5, "0");
+      rows.set(`mem-${n}`, {
+        id: `mem-${n}`, owner: "default", layer: "semantic", content: `c${n}`,
+        agent_id: "agent-1", task_id: null, verified: false, source_refs: [],
+        created_at: `2026-01-01T00:00:${n}.000Z`
+      });
+    }
+    const loaded = await new SupabaseMemoryStore(opts(fetchImpl)).load();
+    expect(loaded).toHaveLength(total); // not truncated at 1000
+    expect(loaded[0].id).toBe("mem-00000");
+    expect(loaded[total - 1].id).toBe("mem-01000");
   });
 
   it("stays offline-first: the env factory returns undefined unless configured", () => {

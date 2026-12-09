@@ -19,7 +19,7 @@ export async function openMemoryManager(env: NodeJS.ProcessEnv = process.env): P
     ".pocket-ai-lab"
   ));
   const key = supabase
-    ? `supabase:${env.POCKET_SUPABASE_URL}:${env.POCKET_SUPABASE_OWNER || "default"}`
+    ? `supabase:${env.POCKET_SUPABASE_URL}:${env.POCKET_SUPABASE_OWNER || "default"}:${env.POCKET_SUPABASE_TABLE || "pocket_memory_entries"}`
     : `file:${directory}`;
   if (!memoryManagerPromises.has(key)) {
     const pending = (async () => {

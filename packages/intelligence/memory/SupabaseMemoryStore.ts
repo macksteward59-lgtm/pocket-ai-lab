@@ -75,11 +75,25 @@ export class SupabaseMemoryStore implements MemoryStore {
     this.fetchImpl = fetchImpl;
   }
 
+  /**
+   * Loads the complete snapshot for this owner, paginating until every row is
+   * fetched. Completeness is a safety requirement, not an optimization: `save()`
+   * prunes rows not present in the loaded set, so an under-read (a short page or
+   * an empty body) would silently delete real data. `parse` rejects an empty load
+   * body, and any fetch/read error propagates, so a failed load fails closed
+   * (MemoryManager.init throws) rather than returning a partial snapshot.
+   */
   async load(): Promise<MemoryEntry[]> {
-    const url = `${this.base}/${this.table}?owner=eq.${enc(this.owner)}&order=created_at.asc&select=${SELECT}`;
-    const res = await this.fetchImpl(url, { method: "GET", headers: this.headers("read") });
-    const rows = (await this.parse(res, "load")) as MemoryRow[];
-    return rows.map(rowToEntry);
+    const PAGE = 1000; // PostgREST's default max rows per response
+    const entries: MemoryEntry[] = [];
+    for (let offset = 0; ; offset += PAGE) {
+      const url = `${this.base}/${this.table}?owner=eq.${enc(this.owner)}&order=created_at.asc,id.asc&select=${SELECT}&limit=${PAGE}&offset=${offset}`;
+      const res = await this.fetchImpl(url, { method: "GET", headers: this.headers("read") });
+      const rows = (await this.parse(res, "load")) as MemoryRow[];
+      for (const row of rows) entries.push(rowToEntry(row));
+      if (rows.length < PAGE) break;
+    }
+    return entries;
   }
 
   /**
@@ -126,8 +140,15 @@ export class SupabaseMemoryStore implements MemoryStore {
       const body = await res.text().catch(() => "");
       throw new SupabaseMemoryStoreError(`Supabase ${op} failed: ${res.status} ${body.slice(0, 300)}`, res.status);
     }
-    const text = await res.text().catch(() => "");
-    if (!text) return [];
+    // Let a body-read failure propagate: a load that cannot be read must not be
+    // mistaken for an empty snapshot (which would prune every persisted row).
+    const text = await res.text();
+    if (!text) {
+      if (op.startsWith("load")) {
+        throw new SupabaseMemoryStoreError("Supabase load returned an empty response body", res.status);
+      }
+      return [];
+    }
     try { return JSON.parse(text); } catch { throw new SupabaseMemoryStoreError(`Supabase ${op} returned non-JSON`, res.status); }
   }
 }
