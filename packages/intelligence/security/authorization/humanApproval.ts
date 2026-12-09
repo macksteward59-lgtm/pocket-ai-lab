@@ -1,0 +1,226 @@
+/**
+ * Human-in-the-loop approval for consequential decisions.
+ *
+ * When the autonomous system is about to take a consequential or "dire" step,
+ * it does not act. It *files a request* and stops. A human reviews pending
+ * requests and either approves or denies. Only a human approval mints a signed,
+ * single-use `DelegationVoucher` -- the exact artifact the existing
+ * `DelegationGate` already verifies before any tool may be used.
+ *
+ * This is the opposite of a self-authorizing mode:
+ * - Nothing here executes a tool. It produces an approval decision and, on
+ *   approval, a voucher. Execution stays the host's responsibility behind the
+ *   gate.
+ * - The system cannot approve its own request: `approve()` requires a human
+ *   approver identity distinct from the requesting agent.
+ * - Approval is bounded by a human-authored, signed `EngagementConsent` record
+ *   (which targets, which tools, until when). An approval that is not covered by
+ *   an active consent is refused.
+ * - Signatures are produced and checked by an injected `ApprovalAuthority` (a
+ *   human-held key). This module never fabricates a signature; with no authority
+ *   configured it fails closed. `allowed` on the resulting gate decision is not
+ *   the product `authorized` flag, which stays false.
+ */
+import type { DelegationVoucher, VoucherVerifier } from "../delegation";
+
+/** Produces and verifies signatures with a human-held key. Injected; never stubbed with randomness. */
+export interface ApprovalAuthority {
+  sign(payload: string): string | Promise<string>;
+  verify(payload: string, signature: string): boolean | Promise<boolean>;
+}
+
+/** A human-authored authorization for a scoped engagement. Signed out of band by the ApprovalAuthority. */
+export interface EngagementConsent {
+  engagementId: string;
+  /** The human who authorized this engagement. */
+  approver: string;
+  /** Lab scope references this engagement may touch. */
+  scopeRefs: string[];
+  /** Tool ids permitted in this engagement. */
+  tools: string[];
+  /** Optional restriction to specific agent ids. Empty/absent means any requesting agent. */
+  agentIds?: string[];
+  issuedAt: string;
+  expiresAt: string;
+  /** Signature over the canonical record (every field above except this one). */
+  signature: string;
+}
+
+export type DecisionSeverity = "routine" | "consequential" | "dire";
+
+export interface ApprovalRequest {
+  requestId: string;
+  engagementId: string;
+  agentId: string;
+  taskId: string;
+  tool: string;
+  scopeRef: string;
+  /** Why the autonomous system wants to take this step. Shown to the human reviewer. */
+  rationale: string;
+  severity: DecisionSeverity;
+  filedAt: string;
+  status: "pending" | "approved" | "denied";
+  /** Set once a human decides. */
+  decidedBy?: string;
+  decidedAt?: string;
+  reason?: string;
+}
+
+export interface ApprovalResult {
+  request: ApprovalRequest;
+  /** Minted only on approval; this is what the caller hands to the DelegationGate. */
+  voucher?: DelegationVoucher;
+}
+
+export class ApprovalError extends Error {}
+
+export interface HumanApprovalBrokerOptions {
+  /** Required to register consent and mint vouchers. Absent means fail closed. */
+  authority?: ApprovalAuthority;
+  /** Injectable clock (ms). */
+  now?: () => number;
+  /** Default minted-voucher lifetime, capped by the consent's own expiry. Default 15 minutes. */
+  defaultVoucherLifetimeMs?: number;
+}
+
+/** Canonical JSON: sorted keys, stable arrays. Used for every signed payload. */
+function canonicalize(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalize).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record).sort().map(k => `${JSON.stringify(k)}:${canonicalize(record[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function consentPayload(consent: EngagementConsent): string {
+  const { signature, ...rest } = consent;
+  return canonicalize(rest);
+}
+
+function voucherPayload(v: Omit<DelegationVoucher, "signature">): string {
+  return canonicalize(v);
+}
+
+export class HumanApprovalBroker {
+  private readonly authority?: ApprovalAuthority;
+  private readonly now: () => number;
+  private readonly defaultLifetimeMs: number;
+  private readonly consents = new Map<string, EngagementConsent>();
+  private readonly requests = new Map<string, ApprovalRequest>();
+  private counter = 0;
+
+  constructor(options: HumanApprovalBrokerOptions = {}) {
+    this.authority = options.authority;
+    this.now = options.now ?? (() => Date.now());
+    this.defaultLifetimeMs = options.defaultVoucherLifetimeMs ?? 15 * 60 * 1000;
+  }
+
+  /** Registers a human-authored consent after verifying its signature. Throws if it does not verify. */
+  async registerConsent(consent: EngagementConsent): Promise<void> {
+    if (!this.authority) throw new ApprovalError("No ApprovalAuthority configured (fail closed)");
+    if (!consent?.engagementId?.trim()) throw new ApprovalError("engagementId is required");
+    if (!consent.approver?.trim()) throw new ApprovalError("A human approver identity is required");
+    if (!consent.scopeRefs?.length) throw new ApprovalError("Consent must list at least one scopeRef");
+    if (!consent.tools?.length) throw new ApprovalError("Consent must list at least one tool");
+    const issued = Date.parse(consent.issuedAt);
+    const expires = Date.parse(consent.expiresAt);
+    if (!Number.isFinite(issued) || !Number.isFinite(expires) || expires <= issued) {
+      throw new ApprovalError("Consent timestamps are invalid");
+    }
+    let valid = false;
+    try { valid = (await this.authority.verify(consentPayload(consent), consent.signature)) === true; } catch { valid = false; }
+    if (!valid) throw new ApprovalError("Consent signature is not valid");
+    this.consents.set(consent.engagementId, { ...consent, scopeRefs: [...consent.scopeRefs], tools: [...consent.tools], agentIds: consent.agentIds ? [...consent.agentIds] : undefined });
+  }
+
+  /** The autonomous system files a consequential decision for review. It does NOT proceed. */
+  fileRequest(input: Omit<ApprovalRequest, "requestId" | "filedAt" | "status" | "decidedBy" | "decidedAt" | "reason">): ApprovalRequest {
+    for (const field of ["engagementId", "agentId", "taskId", "tool", "scopeRef"] as const) {
+      if (!input[field]?.trim()) throw new ApprovalError(field + " is required");
+    }
+    const request: ApprovalRequest = {
+      ...input,
+      requestId: "req-" + (++this.counter) + "-" + Math.random().toString(36).slice(2),
+      filedAt: new Date(this.now()).toISOString(),
+      status: "pending"
+    };
+    this.requests.set(request.requestId, request);
+    return { ...request };
+  }
+
+  listPending(): ApprovalRequest[] {
+    return [...this.requests.values()].filter(r => r.status === "pending").map(r => ({ ...r }));
+  }
+
+  getRequest(requestId: string): ApprovalRequest | undefined {
+    const r = this.requests.get(requestId);
+    return r ? { ...r } : undefined;
+  }
+
+  /**
+   * A human approves a pending request. Mints a single-use voucher only if an
+   * active, matching consent covers it. The approver must be a human identity
+   * different from the requesting agent: the system cannot approve itself.
+   */
+  async approve(requestId: string, approver: string): Promise<ApprovalResult> {
+    if (!this.authority) throw new ApprovalError("No ApprovalAuthority configured (fail closed)");
+    if (!approver?.trim()) throw new ApprovalError("A human approver identity is required");
+    const request = this.requests.get(requestId);
+    if (!request) throw new ApprovalError("Unknown request: " + requestId);
+    if (request.status !== "pending") throw new ApprovalError("Request is not pending: " + request.status);
+    if (approver.trim() === request.agentId) throw new ApprovalError("The requesting agent cannot approve its own decision");
+
+    const consent = this.consents.get(request.engagementId);
+    if (!consent) throw new ApprovalError("No consent registered for engagement " + request.engagementId);
+    const now = this.now();
+    if (Date.parse(consent.expiresAt) <= now) throw new ApprovalError("Engagement consent has expired");
+    if (!consent.scopeRefs.includes(request.scopeRef)) throw new ApprovalError("Scope is outside the consented engagement: " + request.scopeRef);
+    if (!consent.tools.includes(request.tool)) throw new ApprovalError("Tool is outside the consented engagement: " + request.tool);
+    if (consent.agentIds?.length && !consent.agentIds.includes(request.agentId)) {
+      throw new ApprovalError("Agent is outside the consented engagement: " + request.agentId);
+    }
+
+    const issuedAt = new Date(now).toISOString();
+    const lifetime = Math.min(this.defaultLifetimeMs, Date.parse(consent.expiresAt) - now);
+    const unsigned: Omit<DelegationVoucher, "signature"> = {
+      voucherId: "vch-" + request.requestId,
+      agentId: request.agentId,
+      taskId: request.taskId,
+      tool: request.tool,
+      scopeRef: request.scopeRef,
+      issuedAt,
+      expiresAt: new Date(now + lifetime).toISOString()
+    };
+    const voucher: DelegationVoucher = { ...unsigned, signature: await this.authority.sign(voucherPayload(unsigned)) };
+
+    request.status = "approved";
+    request.decidedBy = approver;
+    request.decidedAt = issuedAt;
+    return { request: { ...request }, voucher };
+  }
+
+  /** A human denies a pending request. No voucher is minted. */
+  deny(requestId: string, approver: string, reason: string): ApprovalRequest {
+    if (!approver?.trim()) throw new ApprovalError("A human approver identity is required");
+    const request = this.requests.get(requestId);
+    if (!request) throw new ApprovalError("Unknown request: " + requestId);
+    if (request.status !== "pending") throw new ApprovalError("Request is not pending: " + request.status);
+    request.status = "denied";
+    request.decidedBy = approver;
+    request.decidedAt = new Date(this.now()).toISOString();
+    request.reason = reason;
+    return { ...request };
+  }
+
+  /** A VoucherVerifier the DelegationGate can use: it verifies the authority's signature over the voucher. */
+  voucherVerifier(): VoucherVerifier {
+    return {
+      verify: async (voucher: DelegationVoucher) => {
+        if (!this.authority) return false;
+        const { signature, ...unsigned } = voucher;
+        try { return (await this.authority.verify(voucherPayload(unsigned), signature)) === true; } catch { return false; }
+      }
+    };
+  }
+}

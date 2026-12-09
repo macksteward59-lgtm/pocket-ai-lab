@@ -60,6 +60,11 @@ export type {
   StepPhase, ProposedStep, PlanAttackPathsInput,
   ExploitPlanInput, ExploitPlan, StepCredentials, StepCredentialResolver, StepAuthorization
 } from "./security/offensive";
+export { HumanApprovalBroker, ApprovalError } from "./security/authorization";
+export type {
+  ApprovalAuthority, EngagementConsent, DecisionSeverity,
+  ApprovalRequest, ApprovalResult, HumanApprovalBrokerOptions
+} from "./security/authorization";
 export { PolicyChecker } from "./security/PolicyChecker";
 export { synthesizeEvidence, EVIDENCE_MARKDOWN_HEADERS } from "./security/EvidenceSynthesizer";
 export { AuditLedger } from "./security/AuditLedger";

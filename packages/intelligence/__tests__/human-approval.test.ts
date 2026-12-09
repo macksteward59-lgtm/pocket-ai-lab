@@ -1,0 +1,170 @@
+import { describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
+import { AgentManager, CORE_AGENTS } from "../agents/AgentManager";
+import { DelegationGate } from "../security/delegation";
+import { SecurityDivision, type ApprovalVerifier } from "../security/SecurityDivision";
+import { ToolRegistry } from "../security/tools";
+import { ExploitResearchEngine } from "../security/offensive/ExploitResearchEngine";
+import { HumanApprovalBroker, ApprovalError, type ApprovalAuthority, type EngagementConsent } from "../security/authorization/humanApproval";
+
+// A real HMAC authority standing in for a human-held key. No fabricated signatures.
+const KEY = "test-engagement-key";
+const authority: ApprovalAuthority = {
+  sign: payload => createHmac("sha256", KEY).update(payload).digest("hex"),
+  verify: (payload, sig) => createHmac("sha256", KEY).update(payload).digest("hex") === sig
+};
+
+function signedConsent(over: Partial<EngagementConsent> = {}): EngagementConsent {
+  const now = Date.now();
+  const base = {
+    engagementId: "eng-1",
+    approver: "alice@human",
+    scopeRefs: ["lab-1"],
+    tools: ["ghidra"],
+    issuedAt: new Date(now - 1000).toISOString(),
+    expiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
+    ...over
+  };
+  const { signature: _ignore, ...rest } = base as EngagementConsent;
+  // Sign the same canonical form the broker verifies against.
+  return { ...base, signature: authority.sign(canonical(rest)) } as EngagementConsent;
+}
+
+// Match the broker's canonical form exactly.
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    const r = value as Record<string, unknown>;
+    return `{${Object.keys(r).sort().map(k => `${JSON.stringify(k)}:${canonical(r[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const fileInput = {
+  engagementId: "eng-1", agentId: "agent-7", taskId: "task-1",
+  tool: "ghidra", scopeRef: "lab-1", rationale: "Static review of flagged routine", severity: "consequential" as const
+};
+
+describe("HumanApprovalBroker", () => {
+  it("fails closed without an authority", async () => {
+    const broker = new HumanApprovalBroker();
+    await expect(broker.registerConsent(signedConsent())).rejects.toThrow(/fail closed/);
+    const b2 = new HumanApprovalBroker({ authority });
+    await b2.registerConsent(signedConsent());
+    const req = b2.fileRequest(fileInput);
+    // approve path still needs authority; a broker without one cannot mint.
+    const noAuth = new HumanApprovalBroker();
+    expect(() => noAuth.fileRequest(fileInput)).not.toThrow();
+    await expect(noAuth.approve(req.requestId, "alice@human")).rejects.toThrow(/fail closed/);
+  });
+
+  it("rejects a consent whose signature does not verify", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    const forged = { ...signedConsent(), signature: "deadbeef" };
+    await expect(broker.registerConsent(forged)).rejects.toThrow(/signature is not valid/);
+  });
+
+  it("holds a filed request as pending and does not act", () => {
+    const broker = new HumanApprovalBroker({ authority });
+    const req = broker.fileRequest(fileInput);
+    expect(req.status).toBe("pending");
+    expect(broker.listPending().map(r => r.requestId)).toContain(req.requestId);
+  });
+
+  it("the requesting agent cannot approve its own decision", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    await expect(broker.approve(req.requestId, "agent-7")).rejects.toThrow(/cannot approve its own/);
+  });
+
+  it("refuses approval outside the consented scope or tool", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent({ scopeRefs: ["lab-1"], tools: ["ghidra"] }));
+    const badScope = broker.fileRequest({ ...fileInput, scopeRef: "lab-prod" });
+    await expect(broker.approve(badScope.requestId, "alice@human")).rejects.toThrow(/Scope is outside/);
+    const badTool = broker.fileRequest({ ...fileInput, tool: "ida-pro" });
+    await expect(broker.approve(badTool.requestId, "alice@human")).rejects.toThrow(/Tool is outside/);
+  });
+
+  it("refuses approval when consent has expired", async () => {
+    let t = Date.now();
+    const broker = new HumanApprovalBroker({ authority, now: () => t });
+    await broker.registerConsent(signedConsent({ expiresAt: new Date(t + 1000).toISOString() }));
+    const req = broker.fileRequest(fileInput);
+    t += 5000; // move past expiry
+    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/expired/);
+  });
+
+  it("mints a single-use voucher on approval that the DelegationGate accepts", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const gate = new DelegationGate({ verifier: broker.voucherVerifier() });
+    const req = broker.fileRequest(fileInput);
+    const { request, voucher } = await broker.approve(req.requestId, "alice@human");
+    expect(request.status).toBe("approved");
+    expect(request.decidedBy).toBe("alice@human");
+    expect(voucher).toBeDefined();
+
+    const decision = await gate.authorize(
+      { agentId: "agent-7", taskId: "task-1", tool: "ghidra", scopeRef: "lab-1" }, voucher
+    );
+    expect(decision.allowed).toBe(true);
+    // Single use: the gate consumes it.
+    const again = await gate.authorize({ agentId: "agent-7", taskId: "task-1", tool: "ghidra", scopeRef: "lab-1" }, voucher);
+    expect(again.allowed).toBe(false);
+  });
+
+  it("a voucher cannot be reused for a different tool, agent, or scope", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const gate = new DelegationGate({ verifier: broker.voucherVerifier() });
+    const { voucher } = await broker.approve(broker.fileRequest(fileInput).requestId, "alice@human");
+    const wrongTool = await gate.authorize({ agentId: "agent-7", taskId: "task-1", tool: "ida-pro", scopeRef: "lab-1" }, voucher);
+    expect(wrongTool.allowed).toBe(false);
+  });
+});
+
+describe("end-to-end: plan -> file -> human approves -> gate allows", () => {
+  it("drives ExploitResearchEngine.authorize with human-approved vouchers and still executes nothing", async () => {
+    const agents = new AgentManager();
+    CORE_AGENTS.forEach(a => agents.registerPermanent(a));
+    const tools = new ToolRegistry();
+    tools.declareAvailable("ghidra");
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent({ tools: ["ghidra", "ida-pro", "radare2"] }));
+    const gate = new DelegationGate({ verifier: broker.voucherVerifier() });
+    const approveOps: ApprovalVerifier = { verify: () => true };
+    const division = new SecurityDivision({ agents, gate, approvalVerifier: approveOps, toolRegistry: tools });
+    const engine = new ExploitResearchEngine({ division, toolRegistry: tools });
+
+    const plan = engine.plan({
+      taskId: "task-1",
+      taskDescription: "Review the Ghidra disassembly of the firmware for tampering",
+      system: "Firmware",
+      surface: [{ id: "fw", name: "Firmware image", kind: "data-store" }],
+      labScopeRef: "lab-1"
+    });
+    const team = await division.assemble(plan.taskId, "Review the Ghidra disassembly of the firmware for tampering");
+    const member = team.members.find(m => m.templateId === "reverse-engineering")!;
+    // Re-key engagement agent restriction to the assembled specialist id.
+    await broker.registerConsent(signedConsent({ tools: ["ghidra", "ida-pro", "radare2"], agentIds: [member.agentId] }));
+
+    try {
+      const results = await engine.authorize(team, plan, async step => {
+        if (step.tool !== "ghidra") return undefined; // human only authorizes the ghidra step
+        const req = broker.fileRequest({
+          engagementId: "eng-1", agentId: member.agentId, taskId: plan.taskId,
+          tool: step.tool, scopeRef: step.labScopeRef, rationale: step.objective, severity: "consequential"
+        });
+        const { voucher } = await broker.approve(req.requestId, "alice@human");
+        return { voucher };
+      });
+      const ghidra = results.find(r => r.step.tool === "ghidra")!;
+      expect(ghidra.decision.allowed).toBe(true);
+      expect(plan.authorized).toBe(false); // the product flag never flips
+    } finally {
+      team.release();
+    }
+  });
+});
