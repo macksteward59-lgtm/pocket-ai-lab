@@ -125,6 +125,49 @@ describe("HumanApprovalBroker", () => {
   });
 });
 
+describe("HumanApprovalBroker review hardening", () => {
+  it("refuses approval before the consent window opens (future issuedAt)", async () => {
+    let t = Date.now();
+    const broker = new HumanApprovalBroker({ authority, now: () => t });
+    const future = t + 60_000;
+    await broker.registerConsent(signedConsent({ issuedAt: new Date(future).toISOString(), expiresAt: new Date(future + 60_000).toISOString() }));
+    const req = broker.fileRequest(fileInput);
+    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/not active yet/);
+  });
+
+  it("does not let a caller widen stored scope by mutating consent during verification", async () => {
+    // An authority whose verify yields to the event loop, giving a mutation a window.
+    const slow: ApprovalAuthority = {
+      sign: authority.sign,
+      verify: async (p, s) => { await Promise.resolve(); return authority.verify(p, s); }
+    };
+    const broker = new HumanApprovalBroker({ authority: slow });
+    const consent = signedConsent({ tools: ["ghidra"] });
+    const promise = broker.registerConsent(consent);
+    consent.tools.push("ida-pro"); // mutate the caller-owned object mid-verify
+    await promise;
+    const req = broker.fileRequest({ ...fileInput, tool: "ida-pro" });
+    await expect(broker.approve(req.requestId, "alice@human")).rejects.toThrow(/Tool is outside/);
+  });
+
+  it("a deny that lands while approve is signing wins; no voucher is minted", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(res => { release = res; });
+    const slowSign: ApprovalAuthority = {
+      sign: async p => { await gate; return authority.sign(p) as string; },
+      verify: authority.verify
+    };
+    const broker = new HumanApprovalBroker({ authority: slowSign });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    const approving = broker.approve(req.requestId, "alice@human");
+    broker.deny(req.requestId, "bob@human", "out of scope after all");
+    release();
+    await expect(approving).rejects.toThrow(/no longer pending/);
+    expect(broker.getRequest(req.requestId)?.status).toBe("denied");
+  });
+});
+
 describe("end-to-end: plan -> file -> human approves -> gate allows", () => {
   it("drives ExploitResearchEngine.authorize with human-approved vouchers and still executes nothing", async () => {
     const agents = new AgentManager();

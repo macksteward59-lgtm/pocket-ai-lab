@@ -123,15 +123,26 @@ export class HumanApprovalBroker {
     if (!consent.approver?.trim()) throw new ApprovalError("A human approver identity is required");
     if (!consent.scopeRefs?.length) throw new ApprovalError("Consent must list at least one scopeRef");
     if (!consent.tools?.length) throw new ApprovalError("Consent must list at least one tool");
-    const issued = Date.parse(consent.issuedAt);
-    const expires = Date.parse(consent.expiresAt);
+    // Snapshot the caller-owned object up front, then verify and store that same
+    // immutable copy. Otherwise a caller could mutate scopeRefs/tools during the
+    // async verify and have permissions stored that the signature never covered.
+    // Omit agentIds entirely when absent, so the canonical payload matches what
+    // was signed (an explicit `agentIds: undefined` key would change it).
+    const snapshot: EngagementConsent = {
+      ...consent,
+      scopeRefs: [...consent.scopeRefs],
+      tools: [...consent.tools],
+      ...(consent.agentIds ? { agentIds: [...consent.agentIds] } : {})
+    };
+    const issued = Date.parse(snapshot.issuedAt);
+    const expires = Date.parse(snapshot.expiresAt);
     if (!Number.isFinite(issued) || !Number.isFinite(expires) || expires <= issued) {
       throw new ApprovalError("Consent timestamps are invalid");
     }
     let valid = false;
-    try { valid = (await this.authority.verify(consentPayload(consent), consent.signature)) === true; } catch { valid = false; }
+    try { valid = (await this.authority.verify(consentPayload(snapshot), snapshot.signature)) === true; } catch { valid = false; }
     if (!valid) throw new ApprovalError("Consent signature is not valid");
-    this.consents.set(consent.engagementId, { ...consent, scopeRefs: [...consent.scopeRefs], tools: [...consent.tools], agentIds: consent.agentIds ? [...consent.agentIds] : undefined });
+    this.consents.set(snapshot.engagementId, snapshot);
   }
 
   /** The autonomous system files a consequential decision for review. It does NOT proceed. */
@@ -174,6 +185,7 @@ export class HumanApprovalBroker {
     const consent = this.consents.get(request.engagementId);
     if (!consent) throw new ApprovalError("No consent registered for engagement " + request.engagementId);
     const now = this.now();
+    if (now < Date.parse(consent.issuedAt)) throw new ApprovalError("Engagement consent is not active yet");
     if (Date.parse(consent.expiresAt) <= now) throw new ApprovalError("Engagement consent has expired");
     if (!consent.scopeRefs.includes(request.scopeRef)) throw new ApprovalError("Scope is outside the consented engagement: " + request.scopeRef);
     if (!consent.tools.includes(request.tool)) throw new ApprovalError("Tool is outside the consented engagement: " + request.tool);
@@ -194,6 +206,9 @@ export class HumanApprovalBroker {
     };
     const voucher: DelegationVoucher = { ...unsigned, signature: await this.authority.sign(voucherPayload(unsigned)) };
 
+    // Signing is async: re-check after it so a deny() (or another approve) that
+    // landed meanwhile wins. Never mint a voucher for a no-longer-pending request.
+    if (request.status !== "pending") throw new ApprovalError("Request is no longer pending: " + request.status);
     request.status = "approved";
     request.decidedBy = approver;
     request.decidedAt = issuedAt;
