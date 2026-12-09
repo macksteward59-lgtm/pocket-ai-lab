@@ -9,5 +9,5 @@
 export {
   HumanApprovalBroker, ApprovalError, approvalGrantPayload,
   type ApprovalAuthority, type EngagementConsent, type DecisionSeverity,
-  type ApprovalRequest, type ApprovalGrant, type ApprovalResult, type HumanApprovalBrokerOptions
+  type ApprovalRequest, type ApprovalGrant, type GrantDecision, type ApprovalResult, type HumanApprovalBrokerOptions
 } from "./humanApproval";

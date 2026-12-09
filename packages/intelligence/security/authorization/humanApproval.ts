@@ -66,16 +66,22 @@ export interface ApprovalRequest {
   reason?: string;
 }
 
+export type GrantDecision = "approve" | "deny";
+
 /**
- * Proof that a human decided this specific request. The approver signs a
- * canonical `{approver, requestId}` payload with the ApprovalAuthority (the
- * human-held key) out of band; `approve()` verifies it before minting. A caller
- * cannot approve by merely naming an approver -- only someone with the human key
- * can produce a grant that verifies.
+ * Proof that a human made a specific decision on a specific request. The approver
+ * signs a canonical `{approver, decision, requestId}` payload with the
+ * ApprovalAuthority (the human-held key) out of band; `approve()`/`deny()` verify
+ * it before acting. The decision is part of the signed payload, so an "approve"
+ * grant cannot be replayed as a denial and -- critically -- a "deny" grant cannot
+ * be replayed into `approve()` to mint a voucher. A caller cannot decide by merely
+ * naming an approver: only someone with the human key can produce a grant that
+ * verifies.
  */
 export interface ApprovalGrant {
   requestId: string;
   approver: string;
+  decision: GrantDecision;
   signature: string;
 }
 
@@ -115,9 +121,9 @@ function voucherPayload(v: Omit<DelegationVoucher, "signature">): string {
   return canonicalize(v);
 }
 
-/** The payload a human signs to grant approval of a specific request. */
-export function approvalGrantPayload(requestId: string, approver: string): string {
-  return canonicalize({ approver, requestId });
+/** The payload a human signs to grant a specific decision on a specific request. */
+export function approvalGrantPayload(requestId: string, approver: string, decision: GrantDecision): string {
+  return canonicalize({ approver, decision, requestId });
 }
 
 export class HumanApprovalBroker {
@@ -200,6 +206,7 @@ export class HumanApprovalBroker {
     const approver = grant?.approver?.trim();
     if (!approver) throw new ApprovalError("A human approver identity is required");
     if (grant.requestId !== requestId) throw new ApprovalError("Approval grant is for a different request");
+    if (grant.decision !== "approve") throw new ApprovalError("Grant does not authorize an approval");
     if (!grant.signature?.trim()) throw new ApprovalError("Approval grant must be signed");
     const request = this.requests.get(requestId);
     if (!request) throw new ApprovalError("Unknown request: " + requestId);
@@ -207,7 +214,7 @@ export class HumanApprovalBroker {
     if (approver === request.agentId) throw new ApprovalError("The requesting agent cannot approve its own decision");
 
     let grantValid = false;
-    try { grantValid = (await this.authority.verify(approvalGrantPayload(requestId, approver), grant.signature)) === true; } catch { grantValid = false; }
+    try { grantValid = (await this.authority.verify(approvalGrantPayload(requestId, approver, "approve"), grant.signature)) === true; } catch { grantValid = false; }
     if (!grantValid) throw new ApprovalError("Approval grant signature is not valid");
 
     const consent = this.consents.get(request.engagementId);
@@ -258,13 +265,14 @@ export class HumanApprovalBroker {
     const approver = grant?.approver?.trim();
     if (!approver) throw new ApprovalError("A human approver identity is required");
     if (grant.requestId !== requestId) throw new ApprovalError("Approval grant is for a different request");
+    if (grant.decision !== "deny") throw new ApprovalError("Grant does not authorize a denial");
     if (!grant.signature?.trim()) throw new ApprovalError("Approval grant must be signed");
     const request = this.requests.get(requestId);
     if (!request) throw new ApprovalError("Unknown request: " + requestId);
     if (request.status !== "pending") throw new ApprovalError("Request is not pending: " + request.status);
 
     let valid = false;
-    try { valid = (await this.authority.verify(approvalGrantPayload(requestId, approver), grant.signature)) === true; } catch { valid = false; }
+    try { valid = (await this.authority.verify(approvalGrantPayload(requestId, approver, "deny"), grant.signature)) === true; } catch { valid = false; }
     if (!valid) throw new ApprovalError("Approval grant signature is not valid");
 
     // Re-check after the async verify so a concurrent decision still wins.

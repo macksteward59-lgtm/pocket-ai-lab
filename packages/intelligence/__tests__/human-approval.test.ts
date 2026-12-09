@@ -40,9 +40,9 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-// A human-signed approval grant for a specific request.
-function grant(requestId: string, approver: string): ApprovalGrant {
-  return { requestId, approver, signature: authority.sign(canonical({ approver, requestId })) as string };
+// A human-signed grant for a specific decision on a specific request.
+function grant(requestId: string, approver: string, decision: "approve" | "deny" = "approve"): ApprovalGrant {
+  return { requestId, approver, decision, signature: authority.sign(canonical({ approver, decision, requestId })) as string };
 }
 
 const fileInput = {
@@ -167,7 +167,7 @@ describe("HumanApprovalBroker review hardening", () => {
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
     const approving = broker.approve(req.requestId, grant(req.requestId, "alice@human"));
-    await broker.deny(req.requestId, grant(req.requestId, "bob@human"), "out of scope after all");
+    await broker.deny(req.requestId, grant(req.requestId, "bob@human", "deny"), "out of scope after all");
     release();
     await expect(approving).rejects.toThrow(/no longer pending/);
     expect(broker.getRequest(req.requestId)?.status).toBe("denied");
@@ -177,17 +177,17 @@ describe("HumanApprovalBroker review hardening", () => {
     const broker = new HumanApprovalBroker({ authority });
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
-    await expect(broker.deny(req.requestId, { requestId: req.requestId, approver: "agent-7", signature: "forged" }, "nope"))
+    await expect(broker.deny(req.requestId, { requestId: req.requestId, approver: "agent-7", decision: "deny", signature: "forged" }, "nope"))
       .rejects.toThrow(/grant signature is not valid/);
     expect(broker.getRequest(req.requestId)?.status).toBe("pending"); // still pending; nothing fabricated
     // A valid human grant denies it.
-    const denied = await broker.deny(req.requestId, grant(req.requestId, "alice@human"), "out of scope");
+    const denied = await broker.deny(req.requestId, grant(req.requestId, "alice@human", "deny"), "out of scope");
     expect(denied.status).toBe("denied");
     expect(denied.decidedBy).toBe("alice@human");
     // Fail closed without an authority.
     const noAuth = new HumanApprovalBroker();
     noAuth.fileRequest(fileInput);
-    await expect(noAuth.deny("whatever", grant("whatever", "alice@human"), "x")).rejects.toThrow(/fail closed/);
+    await expect(noAuth.deny("whatever", grant("whatever", "alice@human", "deny"), "x")).rejects.toThrow(/fail closed/);
   });
 
   it("rejects approval without a validly signed human grant; naming an approver is not enough", async () => {
@@ -195,10 +195,23 @@ describe("HumanApprovalBroker review hardening", () => {
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
     // Forged grant: correct approver string, bogus signature.
-    await expect(broker.approve(req.requestId, { requestId: req.requestId, approver: "mallory@human", signature: "forged" }))
+    await expect(broker.approve(req.requestId, { requestId: req.requestId, approver: "mallory@human", decision: "approve", signature: "forged" }))
       .rejects.toThrow(/grant signature is not valid/);
     // A grant whose signed requestId differs from the one being approved does not transfer.
     await expect(broker.approve(req.requestId, { ...grant("some-other-request", "alice@human"), requestId: req.requestId }))
+      .rejects.toThrow(/grant signature is not valid/);
+    expect(broker.getRequest(req.requestId)?.status).toBe("pending");
+  });
+
+  it("a signed deny grant cannot be replayed into approve() to mint a voucher", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    // A human signed a DENY for this exact request; it must not authorize an approval.
+    const denyGrant = grant(req.requestId, "alice@human", "deny");
+    await expect(broker.approve(req.requestId, denyGrant)).rejects.toThrow(/does not authorize an approval/);
+    // ...and flipping the decision field without re-signing fails the signature check.
+    await expect(broker.approve(req.requestId, { ...denyGrant, decision: "approve" }))
       .rejects.toThrow(/grant signature is not valid/);
     expect(broker.getRequest(req.requestId)?.status).toBe("pending");
   });

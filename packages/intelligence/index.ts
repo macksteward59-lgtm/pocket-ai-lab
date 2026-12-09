@@ -63,7 +63,7 @@ export type {
 export { HumanApprovalBroker, ApprovalError, approvalGrantPayload } from "./security/authorization";
 export type {
   ApprovalAuthority, EngagementConsent, DecisionSeverity,
-  ApprovalRequest, ApprovalGrant, ApprovalResult, HumanApprovalBrokerOptions
+  ApprovalRequest, ApprovalGrant, GrantDecision, ApprovalResult, HumanApprovalBrokerOptions
 } from "./security/authorization";
 export { PolicyChecker } from "./security/PolicyChecker";
 export { synthesizeEvidence, EVIDENCE_MARKDOWN_HEADERS } from "./security/EvidenceSynthesizer";

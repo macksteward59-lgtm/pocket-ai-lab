@@ -37,12 +37,15 @@ host executes the step (outside this package) and records evidence
 - **Fail closed.** No `ApprovalAuthority` (a human-held signing key) → consent
   cannot register and no voucher can be minted. Signatures are produced and
   checked by the injected authority; this module never fabricates one.
-- **Every decision requires a verified human grant.** Both `approve()` and
-  `deny()` take an `ApprovalGrant` the human signed with the `ApprovalAuthority`
-  over `{approver, requestId}`; naming an approver string is not enough, because
-  only the human key can produce a grant that verifies. A grant does not transfer
-  to another request. Without a grant, an autonomous requester can neither
-  approve nor fabricate a denial (nor cancel an in-flight approve).
+- **Every decision requires a verified human grant, bound to that decision.**
+  Both `approve()` and `deny()` take an `ApprovalGrant` the human signed with the
+  `ApprovalAuthority` over `{approver, decision, requestId}`; naming an approver
+  string is not enough, because only the human key can produce a grant that
+  verifies. The `decision` is part of the signed payload, so a human's **deny**
+  grant cannot be replayed into `approve()` to mint a voucher (and vice versa),
+  and a grant does not transfer to another request. Without a grant, an
+  autonomous requester can neither approve nor fabricate a denial (nor cancel an
+  in-flight approve).
 - **The system cannot approve itself.** The grant's approver must be distinct
   from the requesting agent id.
 - **No dead-on-arrival or post-decision vouchers.** After the async `sign()`,
@@ -69,7 +72,7 @@ const team = await division.assemble(plan.taskId, taskDescription);
 const results = await engine.authorize(team, plan, async step => {
   const req = broker.fileRequest({ engagementId, agentId, taskId, tool: step.tool!, scopeRef: step.labScopeRef, rationale: step.objective, severity: "consequential" });
   // A person reviews req and signs a grant with the human-held key (out of band):
-  //   grant = { requestId: req.requestId, approver, signature: sign(approvalGrantPayload(req.requestId, approver)) }
+  //   grant = { requestId: req.requestId, approver, decision: "approve", signature: sign(approvalGrantPayload(req.requestId, approver, "approve")) }
   const { voucher } = await broker.approve(req.requestId, grant);
   return { voucher };
 });
