@@ -50,6 +50,16 @@ export { InMemoryRateLimitStore, type RateLimitStore } from "./serverless/rateLi
 export { toNodeHandler, toFetchHandler, toLambdaHandler } from "./serverless/adapters";
 export { RemoteInferenceProvider, RemoteInferenceError } from "./serverless/RemoteInferenceProvider";
 export type { GenericRequest, GenericResponse, Handler, AgencySecurityPort, AgencyExpansionPort } from "./serverless/types";
+export {
+  buildThreatModel, ThreatModelError, STRIDE_CATEGORIES,
+  planAttackPaths, AttackPlanError,
+  ExploitResearchEngine, ExploitPlanError
+} from "./security/offensive";
+export type {
+  StrideCategory, SurfaceKind, AttackSurfaceElement, ThreatModelInput, Threat, ThreatModel, SeverityHint,
+  StepPhase, ProposedStep, PlanAttackPathsInput,
+  ExploitPlanInput, ExploitPlan, StepCredentials, StepCredentialResolver, StepAuthorization
+} from "./security/offensive";
 export { PolicyChecker } from "./security/PolicyChecker";
 export { synthesizeEvidence, EVIDENCE_MARKDOWN_HEADERS } from "./security/EvidenceSynthesizer";
 export { AuditLedger } from "./security/AuditLedger";
