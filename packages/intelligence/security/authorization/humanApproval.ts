@@ -246,12 +246,29 @@ export class HumanApprovalBroker {
     return { request: { ...request }, voucher };
   }
 
-  /** A human denies a pending request. No voucher is minted. */
-  deny(requestId: string, approver: string, reason: string): ApprovalRequest {
-    if (!approver?.trim()) throw new ApprovalError("A human approver identity is required");
+  /**
+   * A human denies a pending request. Like approve(), this requires a verified
+   * ApprovalGrant signed with the ApprovalAuthority: a decision -- in either
+   * direction -- must carry human proof, so an autonomous requester cannot
+   * fabricate a denial or cancel an in-flight approve() by changing the status.
+   * No voucher is minted.
+   */
+  async deny(requestId: string, grant: ApprovalGrant, reason: string): Promise<ApprovalRequest> {
+    if (!this.authority) throw new ApprovalError("No ApprovalAuthority configured (fail closed)");
+    const approver = grant?.approver?.trim();
+    if (!approver) throw new ApprovalError("A human approver identity is required");
+    if (grant.requestId !== requestId) throw new ApprovalError("Approval grant is for a different request");
+    if (!grant.signature?.trim()) throw new ApprovalError("Approval grant must be signed");
     const request = this.requests.get(requestId);
     if (!request) throw new ApprovalError("Unknown request: " + requestId);
     if (request.status !== "pending") throw new ApprovalError("Request is not pending: " + request.status);
+
+    let valid = false;
+    try { valid = (await this.authority.verify(approvalGrantPayload(requestId, approver), grant.signature)) === true; } catch { valid = false; }
+    if (!valid) throw new ApprovalError("Approval grant signature is not valid");
+
+    // Re-check after the async verify so a concurrent decision still wins.
+    if (request.status !== "pending") throw new ApprovalError("Request is no longer pending: " + request.status);
     request.status = "denied";
     request.decidedBy = approver;
     request.decidedAt = new Date(this.now()).toISOString();

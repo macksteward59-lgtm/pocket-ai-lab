@@ -167,10 +167,27 @@ describe("HumanApprovalBroker review hardening", () => {
     await broker.registerConsent(signedConsent());
     const req = broker.fileRequest(fileInput);
     const approving = broker.approve(req.requestId, grant(req.requestId, "alice@human"));
-    broker.deny(req.requestId, "bob@human", "out of scope after all");
+    await broker.deny(req.requestId, grant(req.requestId, "bob@human"), "out of scope after all");
     release();
     await expect(approving).rejects.toThrow(/no longer pending/);
     expect(broker.getRequest(req.requestId)?.status).toBe("denied");
+  });
+
+  it("deny also requires a signed human grant; a requester cannot fabricate a denial", async () => {
+    const broker = new HumanApprovalBroker({ authority });
+    await broker.registerConsent(signedConsent());
+    const req = broker.fileRequest(fileInput);
+    await expect(broker.deny(req.requestId, { requestId: req.requestId, approver: "agent-7", signature: "forged" }, "nope"))
+      .rejects.toThrow(/grant signature is not valid/);
+    expect(broker.getRequest(req.requestId)?.status).toBe("pending"); // still pending; nothing fabricated
+    // A valid human grant denies it.
+    const denied = await broker.deny(req.requestId, grant(req.requestId, "alice@human"), "out of scope");
+    expect(denied.status).toBe("denied");
+    expect(denied.decidedBy).toBe("alice@human");
+    // Fail closed without an authority.
+    const noAuth = new HumanApprovalBroker();
+    noAuth.fileRequest(fileInput);
+    await expect(noAuth.deny("whatever", grant("whatever", "alice@human"), "x")).rejects.toThrow(/fail closed/);
   });
 
   it("rejects approval without a validly signed human grant; naming an approver is not enough", async () => {

@@ -37,11 +37,12 @@ host executes the step (outside this package) and records evidence
 - **Fail closed.** No `ApprovalAuthority` (a human-held signing key) → consent
   cannot register and no voucher can be minted. Signatures are produced and
   checked by the injected authority; this module never fabricates one.
-- **Approval requires a verified human grant.** `approve()` takes an
-  `ApprovalGrant` the human signed with the `ApprovalAuthority` over
-  `{approver, requestId}`; naming an approver string is not enough, because only
-  the human key can produce a grant that verifies. A grant does not transfer to
-  another request.
+- **Every decision requires a verified human grant.** Both `approve()` and
+  `deny()` take an `ApprovalGrant` the human signed with the `ApprovalAuthority`
+  over `{approver, requestId}`; naming an approver string is not enough, because
+  only the human key can produce a grant that verifies. A grant does not transfer
+  to another request. Without a grant, an autonomous requester can neither
+  approve nor fabricate a denial (nor cancel an in-flight approve).
 - **The system cannot approve itself.** The grant's approver must be distinct
   from the requesting agent id.
 - **No dead-on-arrival or post-decision vouchers.** After the async `sign()`,
