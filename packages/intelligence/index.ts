@@ -14,7 +14,11 @@ export {
 } from "./model-registry/ModelSource";
 export { ModelRouter } from "./model-router/ModelRouter";
 export { DeliberationEngine } from "./deliberation/DeliberationEngine";
-export { MemoryManager } from "./memory/MemoryManager";
+export { MemoryManager, type MemoryEntry, type MemoryStore } from "./memory/MemoryManager";
+export {
+  SupabaseMemoryStore, SupabaseMemoryStoreError, createSupabaseMemoryStoreFromEnv,
+  type SupabaseMemoryStoreOptions
+} from "./memory/SupabaseMemoryStore";
 export { Orchestrator } from "./orchestrator/Orchestrator";
 export { routeSecurityTask, type SecurityRoute, type SpecialistMatch } from "./security/routing";
 export { DelegationGate, type DelegationVoucher, type VoucherVerifier, type DelegationDecision } from "./security/delegation";

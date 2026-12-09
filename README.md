@@ -36,6 +36,8 @@ The PWA caches its static shell and icon for offline launch. Inference still req
 
 The Memory screen supports explicit user-initiated save, list, edit, and delete through `MemoryManager` backed by `FileMemoryStore`. Editing preserves the entry ID and creation time, changes content/source references only, and resets verification to `false`. Chat is never auto-saved; no model-driven verification is offered. On POSIX systems, the memory directory and file are restricted to owner access. The file is checksummed plaintext, **not encrypted at rest**; do not store passwords, tokens, or other secrets. The memory API is enabled only when the app is configured to bind to loopback and the request originates from a loopback client. `POCKET_MEMORY_DIR` can override the default `~/.pocket-ai-lab` directory.
 
+Memory can optionally persist to **Supabase** instead of the local file, for cross-device durability. It is off by default (offline-first); set `POCKET_SUPABASE_URL` and `POCKET_SUPABASE_KEY` (host-side only; the key never reaches the browser) to enable it, after creating the table from `packages/intelligence/memory/supabase-schema.sql`. This stores application memory data only — it is **not** the APEX authorization/RLS layer, which remains source-gated. See `docs/implementation/supabase-memory.md`.
+
 ## Local llama.cpp adapter
 
 A separate `InferenceProvider` lives in `runtime/adapters/llama-cpp`. Core orchestration does not import it. The consumer Agent Team view and the loopback harness both run multi-stage sessions through the existing message bus and deliberation engine. The harness remains a developer surface; neither UI authorizes anything.
