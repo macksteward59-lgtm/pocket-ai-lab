@@ -126,7 +126,7 @@ export function buildThreatModel(input: ThreatModelInput): ThreatModel {
     if (!element.name?.trim()) throw new ThreatModelError("Every surface element needs a name");
     if (seen.has(element.id)) throw new ThreatModelError("Duplicate surface element id: " + element.id);
     seen.add(element.id);
-    if (!STRIDE_PER_ELEMENT[element.kind]) throw new ThreatModelError("Unknown surface element kind: " + element.kind);
+    if (!Object.prototype.hasOwnProperty.call(STRIDE_PER_ELEMENT, element.kind)) throw new ThreatModelError("Unknown surface element kind: " + element.kind);
     if (element.description && CODE_LIKE.some(p => p.test(element.description!))) {
       throw new ThreatModelError("Surface descriptions must be plain language, not exploit code or payloads: " + element.id);
     }
