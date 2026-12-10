@@ -187,8 +187,9 @@ export class Orchestrator {
           if (!agent) throw new Error("Unknown agent: " + agentId);
           const model = this.models.getPreferredModel(agentId);
           const selected = await this.router.route(agentId, model, requiredCapabilities);
-          const sessionId = this.agents.startSession(agentId, request.id, selected.id);
+          let sessionId: string | undefined;
           try {
+            sessionId = this.agents.startSession(agentId, request.id, selected.id);
             this.agents.updateStatus(sessionId, "running");
             const result = await this.inference.generate({
               agentId,
@@ -202,6 +203,8 @@ export class Orchestrator {
               ].join("\n"),
               contextMessages: [...priorMessages]
             });
+            // A route reservation is not proof that the provider loaded the replacement.
+            this.router.confirmLoaded(selected);
             const message: AgentMessage = {
               protocolVersion: 1,
               messageId: crypto.randomUUID(),
@@ -218,8 +221,8 @@ export class Orchestrator {
             generated.push(this.bus.publish(message));
             this.agents.updateStatus(sessionId, "complete");
           } finally {
-            this.agents.releaseSession(sessionId);
-            this.router.release(selected.id);
+            if (sessionId) this.agents.releaseSession(sessionId);
+            this.router.release(selected);
           }
         }
         return [...priorMessages, ...generated];
