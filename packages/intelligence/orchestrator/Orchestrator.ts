@@ -11,6 +11,7 @@ import { DeliberationEngine, DeliberationStage } from "../deliberation/Deliberat
 import { MemoryManager } from "../memory/MemoryManager";
 import { DelegationGate } from "../security/delegation";
 import { SecurityDivision, type ApprovalVerifier } from "../security/SecurityDivision";
+import { ExploitResearchEngine } from "../security/offensive";
 import { ToolRegistry } from "../security/tools";
 import { ToolDirector, type ToolBuilder, type ToolSandbox, type ToolApprovalVerifier, type ToolArtifactStore } from "../tooling/ToolDirector";
 import { DirectorCommandRouter, type DirectorCommandProvider } from "../director/DirectorCommandRouter";
@@ -87,6 +88,12 @@ export class Orchestrator {
    * injects a verifier. This object does not set `authorized`.
    */
   readonly security: SecurityDivision;
+  /**
+   * Offensive-research planner. Plans STRIDE threats and attack paths and routes
+   * every step through `security` for a human-approved voucher. It runs nothing
+   * and has no self-authorizing mode; `authorized` stays false.
+   */
+  readonly exploitResearch: ExploitResearchEngine;
   /** Director-managed tool lifecycle; generated code remains gated and non-executable here. */
   readonly tooling: ToolDirector;
   /** Research, project analysis, memory evolution, and permissioned device capabilities. */
@@ -159,6 +166,7 @@ export class Orchestrator {
       approvalVerifier: opts.approvalVerifier,
       toolRegistry
     });
+    this.exploitResearch = new ExploitResearchEngine({ division: this.security, toolRegistry });
   }
 
   async executeTask(

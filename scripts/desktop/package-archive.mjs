@@ -210,7 +210,7 @@ function zip(staging, archivePath) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const dest = process.argv[2] || "/opt/cursor/artifacts";
+  const dest = process.argv[2] || process.env.POCKET_DESKTOP_DIST || path.join(repoRoot, "dist", "desktop");
   const result = await buildArchive({ destDir: dest });
   process.stdout.write(result.archivePath + "\n" + result.sha256 + "\n" + result.bytes + "\n");
 }

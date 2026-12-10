@@ -14,7 +14,15 @@ export {
 } from "./model-registry/ModelSource";
 export { ModelRouter } from "./model-router/ModelRouter";
 export { DeliberationEngine } from "./deliberation/DeliberationEngine";
-export { MemoryManager } from "./memory/MemoryManager";
+export { MemoryManager, type MemoryEntry, type MemoryStore } from "./memory/MemoryManager";
+export {
+  SupabaseMemoryStore, SupabaseMemoryStoreError, createSupabaseMemoryStoreFromEnv,
+  type SupabaseMemoryStoreOptions
+} from "./memory/SupabaseMemoryStore";
+export {
+  SupabaseAuth, SupabaseAuthError, createSupabaseAuthFromEnv,
+  type SupabaseAuthOptions, type SupabaseUser, type SupabaseSession, type SignUpResult
+} from "./auth";
 export { Orchestrator } from "./orchestrator/Orchestrator";
 export { routeSecurityTask, type SecurityRoute, type SpecialistMatch } from "./security/routing";
 export { DelegationGate, type DelegationVoucher, type VoucherVerifier, type DelegationDecision } from "./security/delegation";
@@ -50,6 +58,21 @@ export { InMemoryRateLimitStore, type RateLimitStore } from "./serverless/rateLi
 export { toNodeHandler, toFetchHandler, toLambdaHandler } from "./serverless/adapters";
 export { RemoteInferenceProvider, RemoteInferenceError } from "./serverless/RemoteInferenceProvider";
 export type { GenericRequest, GenericResponse, Handler, AgencySecurityPort, AgencyExpansionPort } from "./serverless/types";
+export {
+  buildThreatModel, ThreatModelError, STRIDE_CATEGORIES,
+  planAttackPaths, AttackPlanError,
+  ExploitResearchEngine, ExploitPlanError
+} from "./security/offensive";
+export type {
+  StrideCategory, SurfaceKind, AttackSurfaceElement, ThreatModelInput, Threat, ThreatModel, SeverityHint,
+  StepPhase, ProposedStep, PlanAttackPathsInput,
+  ExploitPlanInput, ExploitPlan, StepCredentials, StepCredentialResolver, StepAuthorization
+} from "./security/offensive";
+export { HumanApprovalBroker, ApprovalError, approvalGrantPayload } from "./security/authorization";
+export type {
+  ApprovalAuthority, EngagementConsent, DecisionSeverity,
+  ApprovalRequest, ApprovalGrant, GrantDecision, ApprovalResult, HumanApprovalBrokerOptions
+} from "./security/authorization";
 export { PolicyChecker } from "./security/PolicyChecker";
 export { synthesizeEvidence, EVIDENCE_MARKDOWN_HEADERS } from "./security/EvidenceSynthesizer";
 export { AuditLedger } from "./security/AuditLedger";
