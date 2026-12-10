@@ -1,0 +1,9 @@
+[submodule "vendor/security-engines/ARTEX"]
+	path = vendor/security-engines/ARTEX
+	url = https://github.com/BaaRai/ARTEX.git
+[submodule "vendor/security-engines/stride-gpt"]
+	path = vendor/security-engines/stride-gpt
+	url = https://github.com/mrwadams/stride-gpt.git
+[submodule "vendor/security-engines/exploitgym"]
+	path = vendor/security-engines/exploitgym
+	url = https://github.com/sunblaze-ucb/exploitgym.git
