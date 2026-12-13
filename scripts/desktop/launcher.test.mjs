@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { mkdtemp, mkdir, readdir, rm, stat, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { createServer } from "../../apps/web/server.mjs";
 import {
   EXPERIMENTAL_GGUF,
@@ -20,7 +22,7 @@ import {
   statusText,
   stopOwnedFromState
 } from "./launcher-lib.mjs";
-import { buildArchive, isForbiddenRelative } from "./package-archive.mjs";
+import { assertNoSecrets, buildArchive, collectFiles, isForbiddenRelative, stagePath } from "./package-archive.mjs";
 
 test("launcher helpers stay loopback and do not treat a missing model as ready", async () => {
   assert.equal(nodeIsNewEnough("22.1.0"), true);
@@ -353,6 +355,134 @@ test("the archive excludes weights and secrets and has a checksum", async () => 
   assert.match(built.manifest.sourceCommit, /^[0-9a-f]{40}$/);
   await rm(dest, { recursive: true, force: true });
 });
+
+test("stagePath and collectFiles skip mode 160000 gitlinks", async () => {
+  assert.equal(stagePath("160000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0\tvendor/engine"), "");
+  assert.equal(stagePath("100644 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 0\tnotes.txt"), "notes.txt");
+  assert.equal(stagePath("100755 cccccccccccccccccccccccccccccccccccccccc 0\tscripts/desktop/start.sh"), "scripts/desktop/start.sh");
+  const root = await mkdtemp(path.join(tmpdir(), "pocket-gitlink-"));
+  const marker = "-----BEGIN " + "PRIVATE KEY-----";
+  try {
+    await git(root, ["init"]);
+    await mkdir(path.join(root, "scripts/local-gguf"), { recursive: true });
+    await mkdir(path.join(root, "scripts/desktop"), { recursive: true });
+    await writeFile(path.join(root, "scripts/local-gguf/lib.mjs"), "export {}\n");
+    await writeFile(path.join(root, "scripts/desktop/launcher-lib.mjs"), "export {}\n");
+    await writeFile(path.join(root, "tsconfig.json"), "{}\n");
+    await writeFile(path.join(root, "package.json"), "{}\n");
+    await writeFile(path.join(root, "sample.test.mjs"), "test\n");
+    await writeFile(path.join(root, "notes.txt"), "ordinary tracked text\n");
+    await writeFile(path.join(root, "notes-key.txt"), marker + "\n");
+    await git(root, ["add", "--", "."]);
+    await git(root, ["update-index", "--add", "--cacheinfo", "160000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,vendor/engine"]);
+    await mkdir(path.join(root, "vendor/engine"), { recursive: true });
+    await writeFile(path.join(root, "vendor/engine/payload.txt"), "submodule payload must stay out\n");
+
+    const files = await collectFiles(root);
+    assert.equal(files.includes("vendor/engine"), false);
+    assert.equal(files.includes("vendor/engine/payload.txt"), false);
+    assert.equal(files.includes(""), false);
+    assert.ok(files.includes("notes.txt"));
+    assert.ok(files.includes("notes-key.txt"));
+    await assert.rejects(assertNoSecrets(root, files), /private key in notes-key.txt/);
+    await assertNoSecrets(root, files.filter(file => file !== "notes-key.txt"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("manifest hashes match every archived file, including generated launchers", async () => {
+  const dest = await mkdtemp(path.join(tmpdir(), "pocket-archive-hash-"));
+  const extract = await mkdtemp(path.join(tmpdir(), "pocket-archive-unzip-"));
+  try {
+    const built = await buildArchive({ destDir: dest });
+    assert.equal(built.manifest.authorized, false);
+    const unzip = spawnSync("unzip", ["-q", built.archivePath, "-d", extract], { encoding: "utf8" });
+    assert.equal(unzip.status, 0, unzip.stderr);
+    const packed = path.join(extract, "pocket-ai-lab");
+    const mismatches = [];
+    for (const entry of built.manifest.files) {
+      const bytes = await readFile(path.join(packed, entry.path));
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      if (sha256 !== entry.sha256 || bytes.length !== entry.bytes) mismatches.push(entry.path);
+    }
+    assert.equal(mismatches.length, 0);
+    assert.deepEqual(mismatches, []);
+    for (const name of ["Start Pocket AI Lab.bat", "Start Pocket AI Lab.command", "start-pocket-ai-lab.sh"]) {
+      assert.equal(built.manifest.files.some(file => file.path === name), true, name);
+    }
+    assert.equal(built.manifest.files.some(file => file.path === "manifest.json"), false);
+    assert.equal(built.manifest.files.some(file => file.path === "START-HERE.txt"), false);
+    const bat = await readFile(path.join(packed, "Start Pocket AI Lab.bat"));
+    assert.equal(bat.includes(Buffer.from("\r\n")), true);
+    const batEntry = built.manifest.files.find(file => file.path === "Start Pocket AI Lab.bat");
+    assert.equal(createHash("sha256").update(bat).digest("hex"), batEntry.sha256);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+    await rm(extract, { recursive: true, force: true });
+  }
+});
+
+test("a failed rebuild leaves the verified archive and sidecars byte-identical", async () => {
+  const dest = await mkdtemp(path.join(tmpdir(), "pocket-archive-keep-"));
+  try {
+    const built = await buildArchive({ destDir: dest });
+    const zipPath = built.archivePath;
+    const shaPath = zipPath + ".sha256";
+    const manifestPath = path.join(dest, "pocket-ai-lab-desktop-manifest.json");
+    const before = {
+      zip: await readFile(zipPath),
+      sha: await readFile(shaPath),
+      manifest: await readFile(manifestPath),
+      zipStat: await stat(zipPath),
+      shaStat: await stat(shaPath),
+      manifestStat: await stat(manifestPath)
+    };
+    let sawStaging = false;
+    await assert.rejects(buildArchive({
+      destDir: dest,
+      beforeCommit() {
+        return readdir(dest).then(names => {
+          sawStaging = names.some(name => name.startsWith(".pocket-desktop-staging-"));
+          throw new Error("injected publish failure");
+        });
+      }
+    }), /injected publish failure/);
+    assert.equal(sawStaging, true);
+    const afterZip = await readFile(zipPath);
+    const afterSha = await readFile(shaPath);
+    const afterManifest = await readFile(manifestPath);
+    assert.equal(afterZip.equals(before.zip), true);
+    assert.equal(afterSha.equals(before.sha), true);
+    assert.equal(afterManifest.equals(before.manifest), true);
+    const zipStat = await stat(zipPath);
+    const shaStat = await stat(shaPath);
+    const manifestStat = await stat(manifestPath);
+    assert.equal(zipStat.ino, before.zipStat.ino);
+    assert.equal(shaStat.ino, before.shaStat.ino);
+    assert.equal(manifestStat.ino, before.manifestStat.ino);
+    assert.equal(zipStat.mtimeMs, before.zipStat.mtimeMs);
+    assert.equal(shaStat.mtimeMs, before.shaStat.mtimeMs);
+    assert.equal(manifestStat.mtimeMs, before.manifestStat.mtimeMs);
+    assert.deepEqual((await readdir(dest)).sort(), [
+      "pocket-ai-lab-desktop-manifest.json",
+      "pocket-ai-lab-desktop.zip",
+      "pocket-ai-lab-desktop.zip.sha256"
+    ]);
+  } finally {
+    await rm(dest, { recursive: true, force: true });
+  }
+});
+
+const execFileAsync = promisify(execFile);
+
+function git(cwd, args) {
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return execFileAsync("git", args, { cwd, env });
+}
 
 function alive(pid) {
   try {
